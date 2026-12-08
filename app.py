@@ -4,10 +4,16 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+import importlib
+
+import data, setups, lecture, positions, news, scanner, verify
 import analyse as an
-import scanner
-import verify
-from lecture import fmt_price as fp
+
+# Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
+# pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
+for _m in (data, setups, lecture, positions, news, scanner, verify, an):
+    importlib.reload(_m)
+fp = lecture.fmt_price
 
 st.set_page_config(page_title="Scanner crypto", page_icon="📈", layout="centered")
 st.markdown("""<style>

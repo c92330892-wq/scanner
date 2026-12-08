@@ -46,7 +46,7 @@ def plan_ema(dfe, price, e, tf):
         entry = e["EMA200"] + 0.3 * a
         stop = e["bas compression"] - 0.3 * a
         kind = "ordre stop d'achat (déclenché seulement si le prix casse l'EMA200)"
-    tg = setups.swing_levels(dfe, entry, L=5, days=TF_DAYS[tf], bar_min=TF_MIN[tf])
+    tg = setups.swing_levels(dfe, entry, L=5, days=TF_DAYS.get(tf, 3), bar_min=TF_MIN.get(tf, data.TF_MIN.get(tf, 15)))
     risk = entry - stop
     t1 = tg[0] if tg and tg[0] > entry + risk else entry + 2 * risk   # objectif trop proche → 2R
     return {"type d'entrée": kind, "entrée": entry, "stop": stop, "objectifs": [t1] + [x for x in tg if x > t1][:1],
@@ -148,7 +148,7 @@ def read(c, btc24, btc4, ema_tf):
         if late > LATE_PCT: cons.append(f"déjà +{late:.1f} % depuis le signal")
     else:
         p = plan_ema(c["dfe"], price, e, ema_tf)
-        if e["statut"] == "break": pros.append(f"compression cassée il y a {e['cassure il y a']} bougie(s) {TFL[ema_tf]}")
+        if e["statut"] == "break": pros.append(f"compression cassée il y a {e['cassure il y a']} bougie(s) {TFL.get(ema_tf, ema_tf)}")
         if d and d["retenu"]: pros.append("divergence RSI M15 en même temps")
     if c["cross"] is not None: pros.append("EMA20 vient de croiser l'EMA50 en M15 " + ("(bougie qui vient de clôturer)" if c["cross"] == 0 else f"(il y a {c['cross']} bougie(s))"))
     if btc24 >= 2: pros.append(f"BTC en hausse ({btc24:+.1f} % sur 24 h)")
