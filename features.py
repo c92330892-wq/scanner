@@ -1,0 +1,139 @@
+"""Qu'est-ce qui distingue les croisements qui partent de ceux qui échouent ?
+
+Pour chaque signal « EMA serrées + croisement de l'EMA20 », on note ce qu'on savait au moment d'entrer (volume, volatilité,
+écart des EMA, heure, BTC, distance à la résistance…) et ce qui s'est passé ensuite (hausse max en 4 h, résultat de la
+sortie en 2 temps). Puis, critère par critère, on coupe les signaux en 3 groupes (bas / moyen / haut) et on compare.
+Pour ne pas se faire piéger par le hasard, on le fait séparément sur la 1re et la 2e moitié de l'historique :
+un critère n'est retenu que s'il donne le même résultat sur les deux moitiés.
+"""
+import numpy as np
+import pandas as pd
+
+import setups
+from monsetup import detect_cross, two_step, target, resistances
+
+FEATS = {
+    "volume x": "volume de la bougie du croisement / volume normal (médiane 50 bougies)",
+    "volatilité %": "ATR en % du prix",
+    "écart EMA (ATR)": "écart EMA200 − EMA20 pendant la zone serrée (médiane), en ATR",
+    "corps bougie (ATR)": "taille de la bougie du croisement, en ATR",
+    "RSI": "RSI au croisement",
+    "pente EMA200 %": "variation de l'EMA200 sur les 50 dernières bougies",
+    "sous le haut 24 h %": "distance au plus haut des 24 dernières heures",
+    "1re résistance %": "distance à la 1re résistance au-dessus (FVG ou ancien sommet)",
+    "BTC 4 h %": "variation de BTC sur les 4 dernières heures",
+    "liquidité 24 h M$": "volume échangé sur 24 h (millions $)",
+    "heure (UTC)": "heure du signal",
+}
+
+
+def collect(top_n=100, tf="5m", days=20, progress=None):
+    import data
+    say = progress or (lambda *a: None)
+    bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd; h4 = 240 // bar_min
+    say(0.02, "Liste des cryptos…")
+    U = data.universe(top_n)
+    syms = U.crypto.tolist()
+    if "BTC" not in syms: syms.append("BTC")
+    D = data.many_candles(syms, tf, days * bpd + 300 + H, U.source.iat[0],
+                          progress=lambda i, k: say(0.05 + 0.85 * i / k, f"Historique {i}/{k}"))
+    say(0.92, "Mesure des signaux…")
+    btc = D.get("BTC", (None,))[0]
+    btc_c = btc.close if btc is not None else None
+    rows = []
+    for sym, (df, _) in D.items():
+        if len(df) < 400 or sym == "BTC" and "BTC" not in U.crypto.values: continue
+        df = setups.enrich(df)
+        hi, lo, cl, op, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "open", "EMA20"))
+        A = df.ATR.to_numpy(); vol = df.volume.to_numpy()
+        vusd = df["vol_usd"].to_numpy() if "vol_usd" in df else vol * cl
+        E = {p: df[f"EMA{p}"].to_numpy() for p in (20, 200)}
+        start = len(df) - days * bpd - H
+        for s in detect_cross(df):
+            k, e, stop = s["conf"], s["entry"], s["stop"]
+            if k < start or k + H > len(df) - 1 or k < 300: continue
+            t1, _ = target(df.iloc[:k + 1], e, stop, bar_min, "1re")
+            rr = two_step(hi, lo, cl, e20, k, e, stop, t1, H)
+            if not rr: continue
+            med = np.median(vol[k - 50:k])
+            rs = [v for v, _ in resistances(df.iloc[:k + 1], e, bar_min) if v > e * 1.003]
+            b = None
+            if btc_c is not None:
+                t = df.index[k]
+                i = btc_c.index.searchsorted(t, side="right") - 1
+                if i - h4 >= 0: b = (btc_c.iat[i] / btc_c.iat[i - h4] - 1) * 100
+            seg = slice(s["c0"], k + 1)
+            rows.append({
+                "crypto": sym, "date": df.index[k], "R": rr[0], "gagné": rr[0] > 0,
+                "hausse max 4 h %": (hi[k + 1:k + 1 + h4].max() / e - 1) * 100,
+                "baisse max 4 h %": (lo[k + 1:k + 1 + h4].min() / e - 1) * 100,
+                "risque %": (e - stop) / e * 100,
+                "volume x": vol[k] / med if med > 0 else np.nan,
+                "volatilité %": A[k] / cl[k] * 100,
+                "écart EMA (ATR)": float(np.median(np.clip((E[200][s["c0"]:k] - E[20][s["c0"]:k]) / A[s["c0"]:k], 0, None))) if k > s["c0"] else np.nan,
+                "corps bougie (ATR)": (cl[k] - op[k]) / A[k],
+                "RSI": float(df.RSI.iat[k]),
+                "pente EMA200 %": (E[200][k] / E[200][k - 50] - 1) * 100,
+                "sous le haut 24 h %": (cl[k] / hi[max(0, k - bpd):k + 1].max() - 1) * 100,
+                "1re résistance %": (rs[0] / e - 1) * 100 if rs else np.nan,
+                "BTC 4 h %": b,
+                "liquidité 24 h M$": vusd[max(0, k - bpd):k + 1].sum() / 1e6,
+                "heure (UTC)": df.index[k].hour,
+            })
+    say(1.0, "Terminé")
+    x = pd.DataFrame(rows)
+    if len(x):
+        x = x.sort_values("date")
+        x["moitié"] = np.where(x.date < x.date.iloc[len(x) // 2], "1re", "2e")
+    return dict(tf=tf, days=days, n=len(D), cas=x)
+
+
+def analyse(x, min_gap=0.2):
+    """Pour chaque critère : 3 groupes (tiers) fixés sur la 1re moitié, résultats sur chaque moitié."""
+    out = []
+    if len(x) < 60: return pd.DataFrame()
+    a, b = x[x.moitié == "1re"], x[x.moitié == "2e"]
+    for f in FEATS:
+        y = a[f].dropna()
+        if y.nunique() < 3: continue
+        q1, q2 = np.quantile(y, [1 / 3, 2 / 3])
+        if q1 == q2: continue
+        cut = lambda v: np.where(v <= q1, "bas", np.where(v <= q2, "moyen", "haut"))
+        res = {}
+        for lab, z in (("1re", a), ("2e", b)):
+            z = z.dropna(subset=[f])
+            g = z.groupby(cut(z[f])).R.agg(["mean", "size"])
+            res[lab] = g
+        def get(lab, grp, col): return res[lab][col].get(grp, np.nan)
+        r = {"critère": f, "seuils": f"≤ {q1:.3g} | ≤ {q2:.3g} | >"}
+        for grp in ("bas", "moyen", "haut"):
+            r[f"{grp} 1re"] = round(get("1re", grp, "mean"), 2)
+            r[f"{grp} 2e"] = round(get("2e", grp, "mean"), 2)
+            r[f"n {grp}"] = int(np.nansum([get("1re", grp, "size"), get("2e", grp, "size")]))
+        best1 = max(("bas", "moyen", "haut"), key=lambda g: np.nan_to_num(r[f"{g} 1re"], nan=-9))
+        best2 = max(("bas", "moyen", "haut"), key=lambda g: np.nan_to_num(r[f"{g} 2e"], nan=-9))
+        worst1 = min(("bas", "moyen", "haut"), key=lambda g: np.nan_to_num(r[f"{g} 1re"], nan=9))
+        gap1 = r[f"{best1} 1re"] - r[f"{worst1} 1re"]
+        gap2 = r[f"{best1} 2e"] - r[f"{worst1} 2e"]
+        stable = best1 == best2 and gap1 >= min_gap and gap2 >= min_gap and min(r[f"n {best1}"], r[f"n {worst1}"]) >= 30
+        r["verdict"] = (f"🟢 {best1}" if stable and r[f"{best1} 2e"] > 0 else f"🟡 {best1}" if stable else "⚪")
+        r["écart"] = round(np.nanmin([gap1, gap2]), 2)
+        out.append(r)
+    t = pd.DataFrame(out)
+    t["_r"] = t.verdict.str[0].map({"🟢": 0, "🟡": 1}).fillna(2)
+    return t.sort_values(["_r", "écart"], ascending=[True, False]).drop(columns="_r")
+
+
+def text(V):
+    x = V["cas"]
+    if not len(x): return "Aucun signal."
+    t = analyse(x)
+    g = x.gagné.mean() * 100
+    lines = [f"Gagnants vs perdants · croisement {V['tf']} · {V['days']} j · {V['n']} cryptos · {len(x)} signaux · {g:.0f} % gagnants · R moyen {x.R.mean():+.2f}",
+             f"Après le signal (médianes) : hausse max 4 h +{x['hausse max 4 h %'].median():.1f} % · baisse max 4 h {x['baisse max 4 h %'].median():.1f} % · risque {x['risque %'].median():.1f} %",
+             "R moyen par groupe (bas/moyen/haut), 1re moitié | 2e moitié :"]
+    for _, r in t.iterrows():
+        lines.append(f"{r['verdict']} {r['critère']} [{r['seuils']}] : "
+                     f"bas {r['bas 1re']:+.2f}|{r['bas 2e']:+.2f} (n{r['n bas']}) · moyen {r['moyen 1re']:+.2f}|{r['moyen 2e']:+.2f} (n{r['n moyen']}) · "
+                     f"haut {r['haut 1re']:+.2f}|{r['haut 2e']:+.2f} (n{r['n haut']})")
+    return "\n".join(lines)

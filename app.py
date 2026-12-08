@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, scanner, verify, monsetup, zones
+import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, an):
+for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -437,6 +437,30 @@ with tab4:
             st.code(monsetup.sel_text(R), language=None)
         elif R:
             st.markdown("Aucun signal trouvé sur l'historique.")
+    with st.container(border=True):
+        st.markdown("**🔬 Croisements : gagnants contre perdants**")
+        st.caption("Prend tous les signaux « EMA serrées + croisement » et cherche ce qui distingue ceux qui partent de ceux qui échouent : "
+                   "volume, volatilité, écart des EMA, heure, BTC, distance à la résistance… Chaque critère est coupé en 3 groupes "
+                   "(bas / moyen / haut) sur la 1re moitié de l'historique, puis vérifié sur la 2e moitié. 🟢 = même groupe gagnant "
+                   "sur les deux moitiés et positif. Résultat en R, sortie en 2 temps, frais compris.")
+        f_tf = v_tf if v_tf in ("5m", "15m") else "15m"
+        if st.button(f"🔬 Chercher ce qui fait gagner ({TFN[f_tf]})", key="f_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_f = features.collect(v_n, f_tf, {"5m": 20, "15m": 60}[f_tf], lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        F_ = st.session_state.get("res_f")
+        if F_ and len(F_["cas"]):
+            T_ = features.analyse(F_["cas"])
+            if len(T_):
+                show = pd.DataFrame({"critère": T_["critère"], "v": T_["verdict"],
+                                     **{g: [f"{a_:+.2f} | {b_:+.2f}" for a_, b_ in zip(T_[f"{g} 1re"], T_[f"{g} 2e"])] for g in ("bas", "moyen", "haut")}})
+                st.dataframe(show, hide_index=True, width="stretch")
+            st.code(features.text(F_), language=None)
+        elif F_:
+            st.markdown("Aucun signal sur l'historique.")
     with st.container(border=True):
         st.markdown("**🧭 Zones H1/H4 + déclencheur**")
         st.caption("Rejoue les pumps suivis d'un retour sur le 0,5 – 0,618 (zones H1 et H4), avec deux entrées : ordre limite au 0,618 "
