@@ -243,7 +243,7 @@ def two_step(hi, lo, cl, e20, j, entry, stop, t1, H):
 
 
 # ---------------- scan en direct ----------------
-def scan(top_n=150, tf="5m", progress=None):
+def scan(top_n=150, tf="5m", progress=None, setup="croisement"):
     import time
     from concurrent.futures import ThreadPoolExecutor
     import data, news, positions
@@ -259,13 +259,13 @@ def scan(top_n=150, tf="5m", progress=None):
     for sym, (df, price) in D.items():
         try:
             df = setups.enrich(df)
-            s = live(df, price)
+            s = live_cross(df, price) if setup == "croisement" else live(df, price)
             if s:
                 s["signal"] = s["entrée"]; s["entrée"] = max(price, s["entrée"])   # on achète au prix du moment
                 tg, src = target(df, s["entrée"], s["stop"], bar_min, "1re")
                 hits.append(dict(s, crypto=sym, prix=price, objectif=tg, objectif_type=src, df=df))
             else:
-                w = watch(df, price)
+                w = watch_cross(df, price) if setup == "croisement" else watch(df, price)
                 if w: watch_list.append(dict(w, crypto=sym, prix=price, df=df))
         except Exception as ex:
             errors.append(f"{sym} : {type(ex).__name__}")
@@ -279,11 +279,58 @@ def scan(top_n=150, tf="5m", progress=None):
         return h
     with ThreadPoolExecutor(4) as pool:
         hits = list(pool.map(flags, hits))
-    hits.sort(key=lambda h: (h["type"] != "2e creux", h["age"]))
+    hits.sort(key=lambda h: (h["type"] == "tardive", h["age"]))
     say(1.0, "Terminé")
-    watch_list.sort(key=lambda w: w["prix"] / w["support"])
-    return {"hits": hits, "watch": watch_list, "n": len(D), "tf": tf, "erreurs": errors, "durée": time.time() - t0,
+    watch_list.sort(key=lambda w: w.get("écart", w["prix"] / w["support"]))
+    return {"hits": hits, "watch": watch_list, "n": len(D), "tf": tf, "setup": setup, "erreurs": errors, "durée": time.time() - t0,
             "heure": pd.Timestamp.now(tz="Europe/Paris")}
+
+
+# ---------------- setup 2 : EMA serrées, puis l'EMA20 croise vers le haut ----------------
+X = dict(PRESET="normal",   # EMA « serrées » : écart EMA200−EMA20 ≤ 3 ATR et EMA plates (≤ 1 ATR de pente sur 20 bougies)
+         LOOK=24,           # la compression doit avoir eu lieu dans les 24 bougies avant le croisement
+         STOP_ATR=0.3,      # stop sous le plus bas de la compression, 0,3 ATR en dessous
+         COOLDOWN=24)
+
+
+def detect_cross(df, preset=None):
+    """EMA rangées 200>100>50>20 et serrées, puis l'EMA20 passe au-dessus des EMA 50, 100 et 200."""
+    from verify import compression_array
+    m, E, A = compression_array(df, setups.EMA_PRESETS[preset or X["PRESET"]])
+    top = np.maximum(np.maximum(E[50], E[100]), E[200])
+    lo, cl, r = df.low.to_numpy(), df.close.to_numpy(), df.RSI.to_numpy()
+    up = np.flatnonzero((E[20][1:] > top[1:]) & (E[20][:-1] <= top[:-1])) + 1
+    out, last = [], -10 ** 9
+    for k in up:
+        if k < 250 or k - last < X["COOLDOWN"]: continue
+        w = np.flatnonzero(m[k - X["LOOK"]:k])
+        if not len(w): continue
+        c0 = k - X["LOOK"] + w[0]
+        stop = lo[c0:k + 1].min() - X["STOP_ATR"] * A[k]
+        if stop >= cl[k]: continue
+        out.append(dict(c0=c0, conf=k, entry=cl[k], stop=stop, rsi=round(float(r[k])), late=None, late_entry=None, inv=None))
+        last = k
+    return out
+
+
+def live_cross(df, price, fresh=6):
+    n = len(df)
+    for s in reversed(detect_cross(df)):
+        age = n - 1 - s["conf"]
+        if age > fresh: break
+        if s["stop"] < price <= s["entry"] + P["MAX_CHASE_R"] * (s["entry"] - s["stop"]):
+            return dict(s, type="croisement", entrée=s["entry"], age=age)
+    return None
+
+
+def watch_cross(df, price):
+    """🟡 EMA rangées et serrées en ce moment, l'EMA20 remonte : le croisement peut venir."""
+    from verify import compression_array
+    m, E, A = compression_array(df, setups.EMA_PRESETS[X["PRESET"]])
+    if len(df) < 300 or not m[-1] or E[20][-1] <= E[20][-4]: return None
+    top = max(E[50][-1], E[100][-1], E[200][-1])
+    stop = df.low.iloc[-X["LOOK"]:].min() - X["STOP_ATR"] * A[-1]
+    return dict(niveau=top, stop=stop, support=stop, écart=(top / price - 1) * 100, rsi=round(float(df.RSI.iat[-1])))
 
 
 # ---------------- vérification sur l'historique ----------------
@@ -298,33 +345,56 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
                           progress=lambda i, k: say(0.05 + 0.8 * i / k, f"Historique {i}/{k}"))
     say(0.9, "Rejeu du setup…")
     rng = np.random.default_rng(seed)
-    rows = {"2e creux": [], "tardive": [], "hasard 2e creux": [], "hasard tardive": []}
+    KINDS = ("croisement", "croisement serré", "2e creux", "tardive")
+    rows = {k: [] for k in KINDS} | {"hasard " + k: [] for k in KINDS}
+    # filtre BTC : BTC au-dessus de sa moyenne 50 jours (clôture de la veille, pour ne rien voir du futur)
+    try:
+        bd, _ = data.candles("BTC", "1d", 400, U.source.iat[0])
+        btc_up = (bd.close > bd.close.rolling(50).mean()).shift(1)
+        btc_up.index = btc_up.index.normalize(); btc_up = btc_up[~btc_up.index.duplicated(keep="last")]
+    except Exception:
+        btc_up = None
+    def btc_at(t):
+        if btc_up is None: return None
+        v = btc_up.get(t.normalize())
+        return None if v is None or pd.isna(v) else bool(v)
     for sym, (df, _) in D.items():
         if len(df) < 400: continue
         df = setups.enrich(df)
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
+        vol = df["volume"].to_numpy() if "volume" in df else None
         start = len(df) - days * bpd - H
+        def add(kind, j, e, stop):
+            if j is None or j < start: return
+            o = outcome(hi, lo, cl, j, e, stop, H)
+            if not o: return
+            o.update(crypto=sym, date=df.index[j], btc=btc_at(df.index[j]))
+            if vol is not None and j > 50:
+                med = np.median(vol[j - 50:j])
+                o["volume x"] = vol[j] / med if med > 0 else np.nan
+            past = df.iloc[:j + 1]                 # seulement ce qui était connu au moment de l'entrée
+            for how, lab in (("fvg", "FVG"), ("sommet", "sommet")):
+                tg, src = target(past, e, stop, bar_min, how)
+                rr = r_result(hi, lo, cl, j, e, stop, tg, H)
+                if rr: o[f"R {lab}"], o[f"obj {lab} atteint"], o[f"src {lab}"] = rr[0], rr[1], src
+            rs = [v for v, _ in resistances(past, e, bar_min) if v > e * 1.003]   # 1re résistance, sans minimum
+            d = exit_diag(hi, lo, cl, j, e, stop, rs[0] if rs else None, H)
+            if d: o.update({"diag " + k: v for k, v in d.items()})
+            t1, _ = target(past, e, stop, bar_min, "1re")
+            rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
+            if rr: o["R 2 temps"], o["obj 2 temps atteint"] = rr
+            rows[kind].append(o)
+            for k in rng.integers(max(start, 300), len(df) - 2, 10):
+                ob = outcome(hi, lo, cl, k, cl[k], cl[k] * (1 - o["risque %"] / 100), H)
+                if ob:
+                    ob["btc"] = btc_at(df.index[k]); rows["hasard " + kind].append(ob)
+        for s in detect_cross(df):
+            add("croisement", s["conf"], s["entry"], s["stop"])
+        for s in detect_cross(df, "strict"):
+            add("croisement serré", s["conf"], s["entry"], s["stop"])
         for s in detect(df):
-            for kind, j, e in (("2e creux", s["conf"], s["entry"]), ("tardive", s["late"], s["late_entry"])):
-                if j is None or j < start: continue
-                o = outcome(hi, lo, cl, j, e, s["stop"], H)
-                if not o: continue
-                o.update(crypto=sym, date=df.index[j])
-                past = df.iloc[:j + 1]                 # seulement ce qui était connu au moment de l'entrée
-                for how, lab in (("fvg", "FVG"), ("sommet", "sommet")):
-                    tg, src = target(past, e, s["stop"], bar_min, how)
-                    rr = r_result(hi, lo, cl, j, e, s["stop"], tg, H)
-                    if rr: o[f"R {lab}"], o[f"obj {lab} atteint"], o[f"src {lab}"] = rr[0], rr[1], src
-                rs = [v for v, _ in resistances(past, e, bar_min) if v > e * 1.003]   # 1re résistance, sans minimum
-                d = exit_diag(hi, lo, cl, j, e, s["stop"], rs[0] if rs else None, H)
-                if d: o.update({"diag " + k: v for k, v in d.items()})
-                t1, _ = target(past, e, s["stop"], bar_min, "1re")
-                rr = two_step(hi, lo, cl, e20, j, e, s["stop"], t1, H)
-                if rr: o["R 2 temps"], o["obj 2 temps atteint"] = rr
-                rows[kind].append(o)
-                for k in rng.integers(max(start, 300), len(df) - 2, 10):
-                    ob = outcome(hi, lo, cl, k, cl[k], cl[k] * (1 - o["risque %"] / 100), H)
-                    if ob: rows["hasard " + kind].append(ob)
+            add("2e creux", s["conf"], s["entry"], s["stop"])
+            add("tardive", s["late"], s["late_entry"], s["stop"])
     say(1.0, "Terminé")
     def summ(x):
         x = pd.DataFrame(x)
@@ -348,7 +418,14 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         return {**extra, "cas": len(x), "1R avant stop %": x["1R avant stop"].mean() * 100, "2R avant stop %": x["2R avant stop"].mean() * 100,
                 "stop touché %": x["stop touché"].mean() * 100, "moyenne à 24 h %": x["à 24 h %"].mean()}
     res = {k: summ(v) for k, v in rows.items()}
-    res["cas"] = pd.DataFrame(rows["2e creux"] + rows["tardive"])
+    for k in KINDS:                                    # mêmes chiffres, BTC haussier seulement / volume fort seulement
+        sg, hz = pd.DataFrame(rows[k]), pd.DataFrame(rows["hasard " + k])
+        if not len(sg) or "btc" not in sg: continue
+        res[k + " · BTC haussier"] = summ(sg[sg.btc == True])
+        res["hasard " + k + " · BTC haussier"] = summ(hz[hz.btc == True]) if "btc" in hz else {}
+        if "volume x" in sg:
+            res[k + " · volume fort"] = summ(sg[sg["volume x"] >= 2])
+    res["cas"] = pd.DataFrame([dict(o, setup=k) for k in KINDS for o in rows[k]])
     res.update(tf=tf, days=days, n=len(D))
     return res
 

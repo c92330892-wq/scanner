@@ -53,6 +53,7 @@ def chart(df, lines=(), n=160, title="", key=None):
 def setup_chart(h, title, key):
     """Ton setup tel que le code le voit : ligne rouge (creux du prix), verte (creux du RSI), orange (oblique du RSI cassée)."""
     from plotly.subplots import make_subplots
+    if h["type"] == "croisement": return cross_chart(h, title, key)
     df = h["df"]; a, b, h1, k = h["a"], h["b"], h["h1"], h["brk"]
     i0 = max(0, min(a, h1) - 25); d = df.iloc[i0:]; x = d.index.tz_convert(TZ); X = lambda i: df.index[i].tz_convert(TZ)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], vertical_spacing=0.03)
@@ -73,6 +74,25 @@ def setup_chart(h, title, key):
     fig.add_trace(go.Scatter(x=[X(h["conf"])], y=[df.close.iat[h["conf"]]], mode="markers", name="signal",
                              marker=dict(symbol="triangle-up", size=13, color="#2b6cff")), 1, 1)
     fig.update_layout(height=520, margin=dict(l=0, r=0, t=30, b=0), title=title, xaxis_rangeslider_visible=False,
+                      showlegend=False, hovermode="x unified")
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
+
+
+def cross_chart(h, title, key):
+    """EMA serrées (zone grise) puis croisement de l'EMA20 (▲)."""
+    df = h["df"]; c0, k = h["c0"], h["conf"]
+    d = df.iloc[max(0, c0 - 60):]; x = d.index.tz_convert(TZ); X = lambda i: df.index[i].tz_convert(TZ)
+    fig = go.Figure()
+    fig.add_trace(go.Candlestick(x=x, open=d.open, high=d.high, low=d.low, close=d.close, name="prix",
+                                 increasing_line_color="#16a34a", decreasing_line_color="#dc2626"))
+    for p, c in COL.items():
+        fig.add_trace(go.Scatter(x=x, y=d[f"EMA{p}"], name=f"EMA{p}", line=dict(color=c, width=1.5)))
+    fig.add_vrect(x0=X(c0), x1=X(k), fillcolor="#94a3b8", opacity=0.18, line_width=0)
+    for y, lab, c in ((h["entrée"], "entrée", "#2b6cff"), (h["stop"], "stop", "#991b1b"), (h["objectif"], "1re sortie", "#16a34a")):
+        fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), annotation_text=lab, annotation_position="top left")
+    fig.add_trace(go.Scatter(x=[X(k)], y=[df.close.iat[k]], mode="markers", name="signal",
+                             marker=dict(symbol="triangle-up", size=13, color="#2b6cff")))
+    fig.update_layout(height=420, margin=dict(l=0, r=0, t=30, b=0), title=title, xaxis_rangeslider_visible=False,
                       showlegend=False, hovermode="x unified")
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
 
@@ -128,7 +148,12 @@ tab1, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie",
 # ======================= SCANNER =======================
 with tab1:
     st.markdown("### 🔎 Ton setup")
-    st.caption("EMA rangées 200 > 100 > 50 > 20 et prix sous les quatre · le prix stagne sur un support (rouge) · creux du RSI "
+    m_setup = st.radio("Setup", ["croisement", "2e creux"], horizontal=True, key="m_setup",
+                       format_func={"croisement": "EMA serrées + croisement", "2e creux": "2e creux RSI"}.get)
+    if m_setup == "croisement":
+        st.caption("EMA rangées 200 > 100 > 50 > 20, **serrées** (écart ≤ 3 ATR) et plates · puis l'EMA20 passe au-dessus des "
+                   "EMA 50, 100 et 200 → entrée. Stop sous le plus bas de la zone serrée. Pas un conseil financier.")
+    else: st.caption("EMA rangées 200 > 100 > 50 > 20 et prix sous les quatre · le prix stagne sur un support (rouge) · creux du RSI "
                "montants (vert) · cassure de l'oblique baissière du RSI (orange) → entrée au 2e creux. Pas un conseil financier.")
     with st.expander("⚙️ Réglages"):
         c1, c2 = st.columns(2)
@@ -137,7 +162,7 @@ with tab1:
     if st.button("🔄 Analyser maintenant", type="primary", key="scan", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), m_setup)
         except Exception as e:
             st.error(f"Échec du scan : {type(e).__name__} : {e}")
             st.exception(e)
@@ -152,21 +177,32 @@ with tab1:
         for h in S["hits"]:
             e, stop, tg = h["entrée"], h["stop"], h["objectif"]
             with st.container(border=True):
-                titre = "🟢 Entrer" if h["type"] == "2e creux" else "🟢 Entrer · entrée tardive"
+                titre = {"2e creux": "🟢 Entrer", "croisement": "🟢 Entrer · croisement", "tardive": "🟢 Entrer · entrée tardive"}[h["type"]]
                 st.markdown(f"#### {tv(h['crypto'])} · {titre}")
                 quand = "à l'instant" if h["age"] == 0 else f"il y a {h['age']} bougie{'s' if h['age'] > 1 else ''} {lab}"
-                st.caption(("2e creux confirmé " if h["type"] == "2e creux" else "EMA20 passée au-dessus des EMA 50, 100 et 200 ")
+                st.caption(("2e creux confirmé " if h["type"] == "2e creux" else "EMA20 passée au-dessus des EMA 50, 100 et 200 "
+                            + ("après des EMA serrées " if h["type"] == "croisement" else ""))
                            + f"{quand} à {fp(h['signal'])} · RSI {h['rsi']}")
                 kv([("Entrée", fp(e), ""), ("Stop", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
                     ("1re sortie", fp(tg), f"{(tg / e - 1) * 100:+.1f} % · " + {"FVG": "FVG ouvert", "sommet": "ancien sommet", "2R": "2× le risque"}[h["objectif_type"]])])
-                st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} (sous la ligne rouge). À {fp(tg)} : vendre la moitié "
+                st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} ({'sous la zone serrée' if h['type'] == 'croisement' else 'sous la ligne rouge'}). À {fp(tg)} : vendre la moitié "
                             "et remonter le stop à l'entrée. Le reste : vendre à la 1re clôture sous l'EMA20.")
                 for a in h["alertes"][:3]: st.markdown(f"⚠️ {a}")
                 with st.expander("📈 Graphique"):
                     setup_chart(h, lab, key=f"ch_scan_{h['crypto']}")
-                    st.caption("Rouge : les deux creux du prix · verte : les creux du RSI · orange : l'oblique du RSI, jusqu'à sa cassure · ▲ : signal.")
+                    if h["type"] == "croisement": st.caption("Gris : EMA serrées · ▲ : l'EMA20 passe au-dessus des autres.")
+                    else: st.caption("Rouge : les deux creux du prix · verte : les creux du RSI · orange : l'oblique du RSI, jusqu'à sa cassure · ▲ : signal.")
         W = S.get("watch", [])
-        if W:
+        if W and S.get("setup") == "croisement":
+            st.markdown(f"**🟡 À surveiller** ({len(W)}) : EMA rangées et serrées, l'EMA20 remonte. Le croisement n'a pas encore eu lieu.")
+            for w in W[:12]:
+                with st.container(border=True):
+                    st.markdown(f"**{tv(w['crypto'])}** · prix {fp(w['prix'])} · EMA du haut {fp(w['niveau'])} ({w['écart']:+.1f} %) · RSI {w['rsi']}")
+                    st.markdown(f"👉 Entrer seulement quand l'EMA20 passe au-dessus des EMA 50, 100 et 200. Stop vers {fp(w['stop'])}.")
+                    with st.expander("📈 Graphique"):
+                        chart(w["df"], [(w["niveau"], "EMA du haut", "#f59e0b"), (w["stop"], "stop", "#991b1b")], n=150,
+                              title=TFN[S['tf']], key=f"ch_w_{w['crypto']}")
+        elif W:
             st.markdown(f"**🟡 À surveiller** ({len(W)}) : le prix revient sur la ligne rouge avec un RSI plus haut, "
                         "mais le 2e creux n'est pas encore confirmé.")
             for w in W[:12]:
@@ -269,9 +305,10 @@ with tab4:
             st.exception(e)
         bar.empty()
     V = st.session_state.get("res_v")
-    if V and "2e creux" in V:
+    if V and "croisement" in V:
         lab = TFN[V["tf"]]
-        for kind, name in (("2e creux", "Entrée au 2e creux"), ("tardive", "Entrée tardive (EMA20)")):
+        for kind, name in (("croisement", "EMA serrées + croisement (≤ 3 ATR)"), ("croisement serré", "Très serrées + croisement (≤ 2 ATR)"),
+                           ("2e creux", "Entrée au 2e creux"), ("tardive", "Entrée tardive (EMA20)")):
             sg, b = V[kind], V["hasard " + kind]
             with st.container(border=True):
                 st.markdown(f"**{name}**")
@@ -289,6 +326,12 @@ with tab4:
                     t = sg["diag par ratio"].rename(columns={"cas": "cas", "r1_avant_stop": "atteinte %", "R_net": "R net"})
                     t.index.name = "gain/risque"; t["atteinte %"] = t["atteinte %"].round(0)
                     st.dataframe(t, width="stretch")
+                for sub, txt in ((" · BTC haussier", "Seulement si BTC > moyenne 50 j"), (" · volume fort", "Seulement si volume ≥ 2× la normale")):
+                    s2 = V.get(kind + sub)
+                    if s2 and s2.get("cas", 0) >= 15:
+                        hz = V.get("hasard " + kind + sub) or b
+                        st.markdown(f"🔎 {txt} : {s2['cas']} cas · 1R avant stop **{s2['1R avant stop %']:.0f} %** (hasard {hz['1R avant stop %']:.0f} %) · "
+                                    f"en 2 temps **{s2.get('R moyen 2 temps', float('nan')):+.2f} R**")
                 if sg:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
                         ("Stop touché", f"{sg['stop touché %']:.0f} %", f"hasard {b['stop touché %']:.0f} %"),
@@ -302,4 +345,4 @@ with tab4:
             if len(V["cas"]):
                 cas = V["cas"].sort_values("date", ascending=False).head(40).copy()
                 cas["date"] = cas.date.dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M")
-                st.dataframe(cas[["crypto", "date", "risque %", "à 24 h %", "1R avant stop"]].round(1), hide_index=True, width="stretch")
+                st.dataframe(cas[["setup", "crypto", "date", "risque %", "à 24 h %", "1R avant stop"]].round(1), hide_index=True, width="stretch")
