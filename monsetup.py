@@ -663,6 +663,29 @@ def load_list(setup, tf):
     except Exception: return None
 
 
+def summary_text(V):
+    """Tous les résultats de la vérification en quelques lignes de texte, à copier-coller."""
+    f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and np.isnan(v)) else format(v, fmt)
+    out = [f"Vérif {V['tf']} · {V['days']} j · {V['n']} cryptos"]
+    subs = ("BTC haussier", "SMA50 4h", "SMA50 1j", "structure 4h", "tout haussier", "volume fort")
+    for k in ("nuage", "croisement", "croisement serré", "2e creux", "tardive"):
+        s, b = V.get(k) or {}, V.get("hasard " + k) or {}
+        if not s: out.append(f"\n[{k}] aucun cas"); continue
+        out.append(f"\n[{k}] {s['cas']} cas · 1R {f(s['1R avant stop %'], '.0f')}% (hasard {f(b.get('1R avant stop %'), '.0f')}%) · "
+                   f"stop {f(s['stop touché %'], '.0f')}% · 24h {f(s['moyenne à 24 h %'], '+.1f')}% (hasard {f(b.get('moyenne à 24 h %'), '+.1f')}%)")
+        out.append("R : " + " · ".join(f"{lab} {f(s.get('R moyen ' + key), '+.2f')}" for lab, key in
+                                       (("2temps", "2 temps"), ("FVG", "FVG"), ("sommet", "sommet"), ("EMA20<50", "EMA20")))
+                   + f" · durée EMA {f(s.get('durée EMA20 h'), '.0f')}h")
+        d = s.get("diag"); BA = "baisse d'abord %"
+        if d: out.append(f"diag : R1 +{f(d['dist R1 %'], '.1f')}% / stop -{f(d['dist stop %'], '.1f')}% · R1 avant stop {f(d['R1 avant stop %'], '.0f')}% · "
+                         f"baisse {f(d[BA], '.1f')}% · hausse max +{f(d['hausse max %'], '.1f')}%")
+        rk = "R moyen EMA20" if k == "nuage" else "R moyen 2 temps"
+        for t in subs:
+            s2, h2 = V.get(f"{k} · {t}") or {}, V.get(f"hasard {k} · {t}") or b
+            if s2: out.append(f"  {t} : {s2['cas']} cas · 1R {f(s2['1R avant stop %'], '.0f')}% (hasard {f(h2.get('1R avant stop %'), '.0f')}%) · R {f(s2.get(rk), '+.2f')}")
+    return "\n".join(out)
+
+
 def verdict(sig, base):
     """Une phrase : le setup fait-il mieux que le hasard ?"""
     if not sig or sig["cas"] < 15: return "⚪ Pas assez de cas pour conclure (moins de 15)."

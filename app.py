@@ -423,6 +423,8 @@ with tab4:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
                         ("Stop touché", f"{sg['stop touché %']:.0f} %", f"hasard {b['stop touché %']:.0f} %"),
                         ("Moyenne à 24 h", f"{sg['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
+        st.markdown("**📋 Tout le résultat en texte** : appuie sur l'icône de copie en haut à droite du cadre, puis colle-le-moi.")
+        st.code(monsetup.summary_text(V), language=None)
         with st.expander("Détails"):
             st.caption("1R = gagner autant que le risque pris (distance entre l'entrée et le stop). Suivi 48 h. "
                        "Frais comptés : 0,2 % aller-retour. 1re sortie = 1re résistance (FVG ouvert ou ancien sommet, unité du scan ou celle "
