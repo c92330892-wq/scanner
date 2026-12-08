@@ -286,8 +286,8 @@ with tab4:
                     st.markdown(f"📏 **1re résistance** à **+{dg['dist R1 %']:.1f} %** pour un **stop à −{dg['dist stop %']:.1f} %** (médianes). "
                                 f"Atteinte en 48 h : **{dg['R1 en 48 h %']:.0f} %** · avant le stop : **{dg['R1 avant stop %']:.0f} %**. "
                                 f"Le prix descend d'abord de {abs(dg[BAISSE]):.1f} % et monte au mieux de +{dg['hausse max %']:.1f} %.")
-                    t = sg["diag par ratio"].rename(columns={"cas": "cas", "r1_avant_stop": "résistance avant stop %", "R_net": "R net (tout à la résistance)"})
-                    t.index.name = "gain/risque"
+                    t = sg["diag par ratio"].rename(columns={"cas": "cas", "r1_avant_stop": "atteinte %", "R_net": "R net"})
+                    t.index.name = "gain/risque"; t["atteinte %"] = t["atteinte %"].round(0)
                     st.dataframe(t, width="stretch")
                 if sg:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
