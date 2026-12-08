@@ -114,7 +114,7 @@ def analyse(x, min_gap=0.2):
         res = {}
         for lab, z in (("1re", a), ("2e", b)):
             z = z.dropna(subset=[f])
-            g = z.groupby(cut(z[f])).R.agg(["mean", "size"])
+            g = z.groupby(cut(z[f])).R.agg(["mean", "size", "std"])
             res[lab] = g
         def get(lab, grp, col): return res[lab][col].get(grp, np.nan)
         r = {"critère": f, "seuils": f"≤ {q1:.3g} | ≤ {q2:.3g} | >"}
@@ -127,7 +127,12 @@ def analyse(x, min_gap=0.2):
         worst1 = min(("bas", "moyen", "haut"), key=lambda g: np.nan_to_num(r[f"{g} 1re"], nan=9))
         gap1 = r[f"{best1} 1re"] - r[f"{worst1} 1re"]
         gap2 = r[f"{best1} 2e"] - r[f"{worst1} 2e"]
-        stable = best1 == best2 and gap1 >= min_gap and gap2 >= min_gap and min(r[f"n {best1}"], r[f"n {worst1}"]) >= 30
+        def se(lab):        # marge d'erreur de l'écart entre le meilleur et le pire groupe
+            v = [get(lab, g, "std") ** 2 / max(get(lab, g, "size"), 1) for g in (best1, worst1)]
+            return float(np.sqrt(np.nansum(v)))
+        # retenu seulement si : même groupe gagnant sur les 2 moitiés, écart ≥ 0,2 R ET ≥ 2 marges d'erreur sur chaque moitié
+        stable = (best1 == best2 and gap1 >= max(min_gap, 2 * se("1re")) and gap2 >= max(min_gap, 2 * se("2e"))
+                  and min(r[f"n {best1}"], r[f"n {worst1}"]) >= 30)
         r["verdict"] = (f"🟢 {best1}" if stable and r[f"{best1} 2e"] > 0 else f"🟡 {best1}" if stable else "⚪")
         r["écart"] = round(np.nanmin([gap1, gap2]), 2)
         out.append(r)

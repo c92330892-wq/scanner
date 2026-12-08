@@ -512,7 +512,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         vol = df["volume"].to_numpy() if "volume" in df else None
         start = len(df) - days * bpd - H
         def add(kind, j, e, stop):
-            if j is None or j < start: return
+            if j is None or j < start or j + H > len(df) - 1: return      # seulement les trades au suivi complet (48 h)
             o = outcome(hi, lo, cl, j, e, stop, H)
             if not o: return
             o.update(crypto=sym, date=df.index[j], btc=btc_at(df.index[j]), **tags(j))
@@ -667,6 +667,7 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
             j, e, stop = s["conf"], s["entry"], s["stop"]
             if j < start: continue
             if cut - H <= j < cut: continue                    # pas de trade à cheval sur les deux périodes
+            if j + H > len(df) - 1: continue                   # seulement les trades au suivi complet (48 h)
             if setup == "nuage": rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
             else:
                 t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
