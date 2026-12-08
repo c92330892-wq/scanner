@@ -63,7 +63,10 @@ def news(sym, name=None, days=7):
     w = np.exp(-age / 48) * (age <= 72)
     low = df.titre.str.lower()
     summary = {"score": float((w * df.ton).sum() / w.sum() / 3) if w.sum() > 0 else 0.0,
-               "unlock": bool(low.str.contains("unlock|déblocage").any()),
-               "listing": bool((low.str.contains(r"\blist(?:s|ing|ed)\b|cotation|coinbase adds") & ~low.str.contains("delist")).any()),
-               "hack": bool(low.str.contains("hack|exploit|piratage").any()), "n": len(df)}
+               "n": len(df)}
+    # titre de l'article le plus récent pour chaque alerte, pour juger soi-même s'il concerne bien la crypto
+    for key, m in (("unlock", low.str.contains("unlock|déblocage")),
+                   ("listing", low.str.contains(r"\blist(?:s|ing|ed)\b|cotation|coinbase adds") & ~low.str.contains("delist")),
+                   ("hack", low.str.contains(r"\bhack|exploit|piratage") & (age <= 72))):
+        summary[key] = df.titre[m].iloc[0] if m.any() else False
     return df, summary

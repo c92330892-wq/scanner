@@ -15,6 +15,7 @@ LATE_PCT = 3.0
 HORIZON_H = 48
 TF_DAYS = {"15m": 3, "1h": 7, "4h": 30}
 TF_MIN = {"15m": 15, "1h": 60, "4h": 240}
+TFL = {"15m": "M15", "1h": "H1", "4h": "H4"}
 
 
 def btc_context(m15):
@@ -137,9 +138,9 @@ def read(c, btc24, btc4, ema_tf):
         if late > LATE_PCT: cons.append(f"déjà +{late:.1f} % depuis le signal")
     else:
         p = plan_ema(c["dfe"], price, e, ema_tf)
-        if e["statut"] == "break": pros.append(f"compression cassée il y a {e['cassure il y a']} bougies {ema_tf}")
+        if e["statut"] == "break": pros.append(f"compression cassée il y a {e['cassure il y a']} bougie(s) {TFL[ema_tf]}")
         if d and d["retenu"]: pros.append("divergence RSI M15 en même temps")
-    if c["cross"] is not None: pros.append(f"EMA20 vient de croiser l'EMA50 en M15 (il y a {c['cross']} bougies)")
+    if c["cross"] is not None: pros.append("EMA20 vient de croiser l'EMA50 en M15 " + ("(bougie qui vient de clôturer)" if c["cross"] == 0 else f"(il y a {c['cross']} bougie(s))"))
     if btc24 >= 2: pros.append(f"BTC en hausse ({btc24:+.1f} % sur 24 h)")
     elif btc24 <= -2 and c["prio"] != 1: cons.append(f"BTC en baisse ({btc24:+.1f} % sur 24 h)")
     entry, stop, t1 = p["entrée"], p["stop"], p["objectifs"][0]

@@ -36,9 +36,10 @@ def positions_pros_cons(R, rising=True):
 def news_pros_cons(S):
     pros, cons = [], []
     if not S or not S.get("n"): return pros, cons
-    if S.get("hack"): cons.append("piratage / exploit dans l'actualité")
-    if S.get("unlock"): cons.append("unlock (déblocage de tokens) dans l'actualité des 7 j")
-    if S.get("listing"): pros.append("listing dans l'actualité")
+    def t(x): return f" : « {x[:90]}{'…' if len(x) > 90 else ''} »" if isinstance(x, str) else ""
+    if S.get("hack"): cons.append("piratage / exploit dans l'actualité (3 j)" + t(S["hack"]))
+    if S.get("unlock"): cons.append("unlock dans l'actualité (7 j)" + t(S["unlock"]))
+    if S.get("listing"): pros.append("listing dans l'actualité" + t(S["listing"]))
     sc = S.get("score", 0)
     if sc > 0.3 and not S.get("listing"): pros.append(f"actualité récente positive ({sc:+.2f})")
     elif sc < -0.3: cons.append(f"actualité récente négative ({sc:+.2f})")
