@@ -131,7 +131,7 @@ with tab1:
                 st.caption(("2e creux confirmé " if h["type"] == "2e creux" else "EMA20 passée au-dessus des EMA 50, 100 et 200 ")
                            + f"{quand} à {fp(h['signal'])} · RSI {h['rsi']}")
                 kv([("Entrée", fp(e), ""), ("Stop", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
-                    ("Objectif", fp(tg), f"{(tg / e - 1) * 100:+.1f} %")])
+                    ("Objectif", fp(tg), f"{(tg / e - 1) * 100:+.1f} % · " + {"FVG": "FVG ouvert", "sommet": "ancien sommet", "2R": "2× le risque"}[h["objectif_type"]])])
                 st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} (sous la ligne rouge), vendre la moitié à {fp(tg)}.")
                 for a in h["alertes"][:3]: st.markdown(f"⚠️ {a}")
                 with st.expander("📈 Graphique"):
@@ -248,12 +248,19 @@ with tab4:
             with st.container(border=True):
                 st.markdown(f"**{name}**")
                 st.markdown(monsetup.verdict(sg, b))
+                if sg and "R moyen FVG" in sg:
+                    dR = sg["R moyen FVG"] - sg["R moyen sommet"]
+                    best = "pas de vraie différence" if abs(dR) < 0.15 else ("FVG" if dR > 0 else "ancien sommet")
+                    st.markdown(f"🎯 Sortie au **FVG ouvert** : {sg['R moyen FVG']:+.2f} R par trade "
+                                f"(atteint {sg['objectif FVG atteint %']:.0f} %) · à l'**ancien sommet** : {sg['R moyen sommet']:+.2f} R "
+                                f"(atteint {sg['objectif sommet atteint %']:.0f} %) → **{best}**")
                 if sg:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
                         ("Stop touché", f"{sg['stop touché %']:.0f} %", f"hasard {b['stop touché %']:.0f} %"),
                         ("Moyenne à 24 h", f"{sg['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
         with st.expander("Détails"):
             st.caption("1R = gagner autant que le risque pris (distance entre l'entrée et le stop). Suivi 48 h. "
+                       "Objectif FVG = bas du 1er trou baissier encore ouvert (unité du scan ou celle au-dessus) à au moins 1R. "
                        "Les positions et l'actualité ne sont pas rejouées.")
             if len(V["cas"]):
                 cas = V["cas"].sort_values("date", ascending=False).head(40).copy()

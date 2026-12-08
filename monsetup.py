@@ -114,11 +114,70 @@ def watch(df, price, recent=4):
     return dict(support=support, stop=support - P["STOP_ATR"] * A[-1], rsi=f"{r[a]:.0f} → {r[k]:.0f}")
 
 
-def target(df, entry, stop, bar_min):
-    days = {5: 1, 15: 3, 60: 7, 240: 21}.get(bar_min, 3)
+UP_TF = {5: "15min", 15: "1h", 60: "4h", 240: "1D"}     # unité au-dessus, pour les FVG (M5 → M15, M15 → H1…)
+FVG_MIN_ATR = 0.3                                          # trou d'au moins 0,3 ATR : les micro-trous sont du bruit
+
+
+def _resample(df, rule):
+    d = df[["open", "high", "low", "close"]].resample(rule, label="left", closed="left").agg(
+        {"open": "first", "high": "max", "low": "min", "close": "last"}).dropna()
+    return d
+
+
+def open_bear_fvgs(df):
+    """FVG baissiers encore ouverts : trou entre le bas de la bougie i-2 et le haut de la bougie i (le prix a chuté
+    sans revenir). Renvoie [(bas, haut)] ; un trou partiellement comblé est réduit à la partie encore vide."""
+    if len(df) < 20: return []
+    h, l, c = df.high.to_numpy(), df.low.to_numpy(), df.close.to_numpy()
+    tr = np.maximum(h[1:] - l[1:], np.maximum(abs(h[1:] - c[:-1]), abs(l[1:] - c[:-1])))
+    atr = pd.Series(np.r_[np.nan, tr]).ewm(alpha=1 / 14, adjust=False).mean().to_numpy()
+    after = np.r_[np.maximum.accumulate(h[::-1])[::-1][1:], -np.inf]     # plus haut atteint APRÈS chaque bougie
+    out = []
+    for i in range(2, len(df)):
+        top, bot = l[i - 2], h[i]
+        if top - bot <= FVG_MIN_ATR * (atr[i] if np.isfinite(atr[i]) else 0): continue
+        bot = max(bot, after[i])                   # partie déjà comblée
+        if bot < top: out.append((bot, top))
+    return out
+
+
+def fvg_targets(df, entry, bar_min):
+    """Bas des FVG baissiers ouverts au-dessus de l'entrée, dans l'unité du scan et celle au-dessus, du plus proche
+    au plus loin (trous qui se chevauchent fusionnés)."""
+    zones = open_bear_fvgs(df)
+    rule = UP_TF.get(bar_min)
+    if rule: zones += open_bear_fvgs(_resample(df, rule))
+    zones = sorted(z for z in zones if z[0] > entry)
+    merged = []
+    for b, t in zones:
+        if merged and b <= merged[-1][1]: merged[-1] = (merged[-1][0], max(merged[-1][1], t))
+        else: merged.append((b, t))
+    return [b for b, _ in merged]
+
+
+def target(df, entry, stop, bar_min, how="fvg"):
+    """Objectif = bas du 1er FVG baissier ouvert (unité du scan ou au-dessus) à au moins 1R ;
+    sinon 1er ancien sommet à au moins 1R ; sinon 2R."""
     R = entry - stop
+    if how == "fvg":
+        lv = [v for v in fvg_targets(df, entry, bar_min) if v >= entry + R]
+        if lv: return lv[0], "FVG"
+    days = {5: 1, 15: 3, 60: 7, 240: 21}.get(bar_min, 3)
     lv = [v for v in setups.swing_levels(df, entry, 5, days, bar_min, "high", 0.5) if v >= entry + R]
-    return lv[0] if lv else entry + 2 * R
+    if lv: return lv[0], "sommet"
+    return entry + 2 * R, "2R"
+
+
+def r_result(hi, lo, cl, j, entry, stop, tg, H):
+    """Résultat en R d'une sortie à l'objectif (ou au stop, ou à la fin du suivi), sans regarder le futur au moment j."""
+    R = entry - stop; end = min(len(cl) - 1, j + H)
+    if end <= j or R <= 0: return None
+    h, l = hi[j + 1:end + 1], lo[j + 1:end + 1]
+    s = np.flatnonzero(l <= stop); t = np.flatnonzero(h >= tg)
+    s = s[0] if len(s) else 10 ** 9; t = t[0] if len(t) else 10 ** 9
+    if t < s: return (tg - entry) / R, True
+    if s < 10 ** 9: return -1.0, False
+    return (cl[end] - entry) / R, False
 
 
 # ---------------- scan en direct ----------------
@@ -141,8 +200,8 @@ def scan(top_n=150, tf="5m", progress=None):
             s = live(df, price)
             if s:
                 s["signal"] = s["entrée"]; s["entrée"] = max(price, s["entrée"])   # on achète au prix du moment
-                tg = target(df, s["entrée"], s["stop"], bar_min)
-                hits.append(dict(s, crypto=sym, prix=price, objectif=tg, df=df))
+                tg, src = target(df, s["entrée"], s["stop"], bar_min)
+                hits.append(dict(s, crypto=sym, prix=price, objectif=tg, objectif_type=src, df=df))
             else:
                 w = watch(df, price)
                 if w: watch_list.append(dict(w, crypto=sym, prix=price, df=df))
@@ -170,7 +229,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
     import data
     from verify import outcome
     say = progress or (lambda *a: None)
-    bpd = 1440 // data.TF_MIN[tf]; H = 2 * bpd               # suivi 48 h
+    bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd               # suivi 48 h
     say(0.02, "Liste des cryptos…")
     U = data.universe(top_n)
     D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, U.source.iat[0],
@@ -188,7 +247,13 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
                 if j is None or j < start: continue
                 o = outcome(hi, lo, cl, j, e, s["stop"], H)
                 if not o: continue
-                o.update(crypto=sym, date=df.index[j]); rows[kind].append(o)
+                o.update(crypto=sym, date=df.index[j])
+                past = df.iloc[:j + 1]                 # seulement ce qui était connu au moment de l'entrée
+                for how, lab in (("fvg", "FVG"), ("sommet", "sommet")):
+                    tg, src = target(past, e, s["stop"], bar_min, how)
+                    rr = r_result(hi, lo, cl, j, e, s["stop"], tg, H)
+                    if rr: o[f"R {lab}"], o[f"obj {lab} atteint"], o[f"src {lab}"] = rr[0], rr[1], src
+                rows[kind].append(o)
                 for k in rng.integers(max(start, 300), len(df) - 2, 10):
                     ob = outcome(hi, lo, cl, k, cl[k], cl[k] * (1 - o["risque %"] / 100), H)
                     if ob: rows["hasard " + kind].append(ob)
@@ -196,7 +261,13 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
     def summ(x):
         x = pd.DataFrame(x)
         if not len(x): return {}
-        return {"cas": len(x), "1R avant stop %": x["1R avant stop"].mean() * 100, "2R avant stop %": x["2R avant stop"].mean() * 100,
+        extra = {}
+        for lab in ("FVG", "sommet"):
+            if f"R {lab}" in x:
+                extra[f"R moyen {lab}"] = x[f"R {lab}"].mean()
+                extra[f"objectif {lab} atteint %"] = x[f"obj {lab} atteint"].astype(float).mean() * 100
+        if "src FVG" in x: extra["objectif pris sur un FVG %"] = (x["src FVG"] == "FVG").mean() * 100
+        return {**extra, "cas": len(x), "1R avant stop %": x["1R avant stop"].mean() * 100, "2R avant stop %": x["2R avant stop"].mean() * 100,
                 "stop touché %": x["stop touché"].mean() * 100, "moyenne à 24 h %": x["à 24 h %"].mean()}
     res = {k: summ(v) for k, v in rows.items()}
     res["cas"] = pd.DataFrame(rows["2e creux"] + rows["tardive"])
