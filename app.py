@@ -120,7 +120,7 @@ with tab1:
         st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos en {lab} · {S['durée']:.0f} s</p>",
                     unsafe_allow_html=True)
         if not S["hits"]:
-            st.info("Aucune crypto ne montre ton setup en ce moment. **Pas de trade.**")
+            st.info("Aucune entrée en ce moment. **Pas de trade.**")
         for h in S["hits"]:
             e, stop, tg = h["entrée"], h["stop"], h["objectif"]
             with st.container(border=True):
@@ -136,6 +136,18 @@ with tab1:
                 with st.expander("📈 Graphique"):
                     chart(h["df"], [(h["support"], "ligne rouge", "#dc2626"), (e, "entrée", "#2b6cff"), (stop, "stop", "#991b1b"),
                                     (tg, "objectif", "#16a34a")], n=150, title=lab, key=f"ch_scan_{h['crypto']}")
+        W = S.get("watch", [])
+        if W:
+            st.markdown(f"**🟡 À surveiller** ({len(W)}) : le prix revient sur la ligne rouge avec un RSI plus haut, "
+                        "mais le 2e creux n'est pas encore confirmé.")
+            for w in W[:12]:
+                with st.container(border=True):
+                    st.markdown(f"**{tv(w['crypto'])}** · prix {fp(w['prix'])} · ligne rouge {fp(w['support'])} · RSI {w['rsi']}")
+                    st.markdown(f"👉 Entrer seulement si le creux tient et que l'oblique du RSI casse. Stop {fp(w['stop'])}. "
+                                "Relance le scan dans quelques bougies.")
+                    with st.expander("📈 Graphique"):
+                        chart(w["df"], [(w["support"], "ligne rouge", "#dc2626"), (w["stop"], "stop", "#991b1b")], n=150,
+                              title={'5m': 'M5', '15m': 'M15'}[S['tf']], key=f"ch_w_{w['crypto']}")
         if S.get("erreurs"):
             st.caption(f"{len(S['erreurs'])} crypto(s) ignorée(s) (données incomplètes).")
 

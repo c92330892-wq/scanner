@@ -94,6 +94,26 @@ def live(df, price, fresh=6):
     return None
 
 
+def watch(df, price, recent=4):
+    """🟡 À surveiller : le prix revient en ce moment sur le 1er creux (ligne rouge) avec un RSI plus haut,
+    mais le 2e creux n'est pas encore confirmé (ou l'oblique du RSI pas encore cassée)."""
+    lo, r, A = df.low.to_numpy(), df.RSI.to_numpy(), df.ATR.to_numpy()
+    E = {p: df[f"EMA{p}"].to_numpy() for p in (20, 50, 100, 200)}
+    n = len(df)
+    if n < 300: return None
+    pl = setups._pivots(df.low, P["PIV_L"], P["PIV_R"], "low")
+    prev = pl[(pl <= n - 1 - P["MIN_GAP"]) & (pl >= n - 1 - P["MAX_GAP"])]
+    if not len(prev): return None
+    a = prev[np.argmin(lo[prev])]
+    if not (E[200][a] > E[100][a] > E[50][a] > E[20][a]) or r[a] > P["RSI_LOW_MAX"]: return None
+    k = n - recent + int(np.argmin(lo[-recent:]))              # creux en cours
+    tol = max(P["SAME_LEVEL_ATR"] * A[-1], P["SAME_LEVEL_PCT"] / 100 * lo[a])
+    if abs(lo[k] - lo[a]) > tol or lo[a:k].min() < lo[a] - tol: return None
+    if r[k] < r[a] + P["RSI_GAP"] or price < lo[a] - tol: return None
+    support = min(lo[a], lo[k])
+    return dict(support=support, stop=support - P["STOP_ATR"] * A[-1], rsi=f"{r[a]:.0f} → {r[k]:.0f}")
+
+
 def target(df, entry, stop, bar_min):
     days = {5: 1, 15: 3, 60: 7}.get(bar_min, 3)
     R = entry - stop
@@ -114,7 +134,7 @@ def scan(top_n=150, tf="5m", progress=None):
     D = data.many_candles(U.crypto.tolist(), tf, 1000, U.source.iat[0],
                           progress=lambda i, k: say(0.05 + 0.75 * i / k, f"Bougies : {i}/{k}"))
     say(0.82, "Recherche du setup…")
-    hits, errors = [], []
+    hits, watch_list, errors = [], [], []
     for sym, (df, price) in D.items():
         try:
             df = setups.enrich(df)
@@ -123,6 +143,9 @@ def scan(top_n=150, tf="5m", progress=None):
                 s["signal"] = s["entrée"]; s["entrée"] = max(price, s["entrée"])   # on achète au prix du moment
                 tg = target(df, s["entrée"], s["stop"], bar_min)
                 hits.append(dict(s, crypto=sym, prix=price, objectif=tg, df=df))
+            else:
+                w = watch(df, price)
+                if w: watch_list.append(dict(w, crypto=sym, prix=price, df=df))
         except Exception as ex:
             errors.append(f"{sym} : {type(ex).__name__}")
     say(0.88, f"Positions et actualité de {len(hits)} crypto(s)…")
@@ -137,7 +160,8 @@ def scan(top_n=150, tf="5m", progress=None):
         hits = list(pool.map(flags, hits))
     hits.sort(key=lambda h: (h["type"] != "2e creux", h["age"]))
     say(1.0, "Terminé")
-    return {"hits": hits, "n": len(D), "tf": tf, "erreurs": errors, "durée": time.time() - t0,
+    watch_list.sort(key=lambda w: w["prix"] / w["support"])
+    return {"hits": hits, "watch": watch_list, "n": len(D), "tf": tf, "erreurs": errors, "durée": time.time() - t0,
             "heure": pd.Timestamp.now(tz="Europe/Paris")}
 
 
