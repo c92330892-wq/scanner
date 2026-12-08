@@ -6,6 +6,7 @@ import streamlit as st
 
 import analyse as an
 import scanner
+import verify
 from lecture import fmt_price as fp
 
 st.set_page_config(page_title="Scanner crypto", page_icon="📈", layout="centered")
@@ -27,7 +28,7 @@ def tv(sym):
     return f"[{sym}](https://www.tradingview.com/chart/?symbol=BINANCE:{sym}USDT)"
 
 
-def chart(df, lines=(), n=160, title=""):
+def chart(df, lines=(), n=160, title="", key=None):
     d = df.tail(n)
     fig = go.Figure(go.Candlestick(x=d.index.tz_convert(TZ), open=d.open, high=d.high, low=d.low, close=d.close, name="prix",
                                    increasing_line_color="#16a34a", decreasing_line_color="#dc2626"))
@@ -39,7 +40,7 @@ def chart(df, lines=(), n=160, title=""):
             fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), annotation_text=lab, annotation_position="top left")
     fig.update_layout(height=380, margin=dict(l=0, r=0, t=30, b=0), title=title, xaxis_rangeslider_visible=False,
                       legend=dict(orientation="h", y=-0.12), hovermode="x unified")
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
 
 
 def pos_flat(pos):
@@ -88,7 +89,7 @@ def action_line(c):
     return f"👉 **{verb} au marché**, stop {fp(p['stop'])}, vendre la moitié à {fp(p['objectifs'][0])}."
 
 
-tab1, tab2, tab3 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie"])
+tab1, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
 
 # ======================= SCANNER =======================
 with tab1:
@@ -136,7 +137,7 @@ with tab1:
                     news_flat(c.get("news"))
                     df = c["m15"] if c["prio"] == 1 else c["dfe"]
                     chart(df, [(p["entrée"], "entrée", "#2b6cff"), (p["stop"], "stop", "#dc2626"), (p["objectifs"][0], "objectif 1", "#16a34a")],
-                          title="M15" if c["prio"] == 1 else {"15m": "M15", "1h": "H1", "4h": "H4"}[S["ema_tf"]])
+                          title="M15" if c["prio"] == 1 else {"15m": "M15", "1h": "H1", "4h": "H4"}[S["ema_tf"]], key=f"ch_scan_{c['crypto']}")
         if any(c["prio"] != 1 for c in S["detail"]):
             st.caption("La compression EMA n'est pas encore validée sur l'historique : elle demande un argument de plus pour passer 🟢.")
         with st.expander("Le reste du marché"):
@@ -184,7 +185,7 @@ with tab2:
             news_flat(A["news"], 10)
         with st.expander("📈 Graphique"):
             k = st.radio("Unité", list(A["T"]), index=1 if "H1" in A["T"] else 0, horizontal=True)
-            chart(A["T"][k], [(v, "support", "#16a34a") for v in A["supports"][:2]] + [(v, "résistance", "#dc2626") for v in A["résistances"][:2]])
+            chart(A["T"][k], [(v, "support", "#16a34a") for v in A["supports"][:2]] + [(v, "résistance", "#dc2626") for v in A["résistances"][:2]], key="ch_an")
 
 # ======================= SORTIE =======================
 with tab3:
@@ -219,4 +220,40 @@ with tab3:
             news_flat(O["news"])
         with st.expander("📈 Graphique"):
             chart(O["T"]["H1"], [(O["entrée"], "entrée", "#2b6cff"), (O["stop"], "stop", "#dc2626")] +
-                  [(v, f"objectif {i + 1}", "#16a34a") for i, v in enumerate(O["objectifs"][:2])], title="H1")
+                  [(v, f"objectif {i + 1}", "#16a34a") for i, v in enumerate(O["objectifs"][:2])], title="H1", key="ch_so")
+
+# ======================= VÉRIFIER =======================
+with tab4:
+    st.markdown("### 🧪 La compression EMA marche-t-elle ?")
+    st.caption("Rejoue toutes les cassures de compression des 30 derniers jours et compare à des entrées au hasard "
+               "sur les mêmes cryptos, avec le même stop.")
+    c1, c2, c3 = st.columns(3)
+    v_tf = c1.selectbox("Unité", ["15m", "1h", "4h"], index=1, format_func={"15m": "M15", "1h": "H1", "4h": "H4"}.get, key="v_tf")
+    v_n = c2.selectbox("Cryptos", [50, 100, 150], index=1, key="v_n")
+    v_p = c3.selectbox("Exigence", ["souple", "normal", "strict"], index=1, key="v_p")
+    if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
+        bar = st.progress(0.0, "Démarrage…")
+        try:
+            st.session_state.res_v = verify.backtest(v_n, v_tf, v_p, 30, lambda f, t: bar.progress(min(f, 1.0), t))
+        except Exception as e:
+            st.error(f"Échec : {e}")
+        bar.empty()
+    V = st.session_state.get("res_v")
+    if V:
+        s, b = V["signal"], V["hasard"]
+        lab = {"15m": "M15", "1h": "H1", "4h": "H4"}[V["tf"]]
+        st.markdown(f"**{verify.conclusion(V)}**")
+        if s:
+            kv([("Cassures", f"{s['cas']}", f"{lab} · {V['preset']} · 30 j"),
+                ("1R avant stop", f"{s['1R avant stop %']:.0f} %", f"hasard {b['1R avant stop %']:.0f} % · ±{verify.marge(V):.0f}"),
+                ("Moyenne à 24 h", f"{s['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
+            with st.expander("Détails"):
+                tab = pd.DataFrame({"cassures": s, "au hasard": b}).drop(index="cas")
+                st.dataframe(tab.round(1), width="stretch")
+                st.caption("1R = gagner autant que le risque pris (distance au stop). Suivi 48 h. Limites : l'entrée est prise à la "
+                           "première bougie de cassure (en direct, le scanner peut la signaler un peu plus tard), et ni les positions "
+                           "ni l'actualité ne sont rejouées.")
+                cas = V["cas"].sort_values("date", ascending=False).head(40).copy()
+                cas["date"] = cas.date.dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M")
+                st.dataframe(cas[["crypto", "date", "risque %", "gain max avant stop %", "à 24 h %", "1R avant stop"]].round(1),
+                             hide_index=True, width="stretch")

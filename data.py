@@ -92,7 +92,13 @@ def candles_binance(sym, tf, n=1000):
     for h in BINANCE_HOSTS:
         j, st = get_json(h + "/api/v3/klines", dict(symbol=sym + QUOTE, interval=TF_BINANCE[tf], limit=min(n, 1000)))
         if isinstance(j, list) and j:
-            rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7]] for x in j]
+            rows = j
+            while len(rows) < n:                     # plus de 1000 bougies : on remonte le temps par paquets
+                k, st = get_json(h + "/api/v3/klines", dict(symbol=sym + QUOTE, interval=TF_BINANCE[tf],
+                                                         limit=min(n - len(rows), 1000), endTime=rows[0][0] - 1))
+                if not isinstance(k, list) or not k: break
+                rows = k + rows
+            rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7]] for x in rows]
             return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd"])
     return None
 
