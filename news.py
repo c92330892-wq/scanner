@@ -1,0 +1,69 @@
+"""Actualités (Google News, sans clé) : ton, unlocks, listings."""
+import html
+import re
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
+from urllib.parse import quote
+
+import numpy as np
+import pandas as pd
+
+from data import SESSION, get_json
+
+POS = {"surge": 2, "soar": 2, "rally": 2, "jump": 1, "gain": 1, "rise": 1, "bull": 1, "breakout": 2, "partnership": 2,
+       "launch": 1, "upgrade": 1, "integrat": 1, "listing": 2, "lists": 2, "adopt": 1, "record": 1, "approv": 1,
+       "buyback": 2, "etf": 1, "hausse": 1, "envol": 2, "bondit": 2, "grimpe": 1, "partenariat": 2, "rachat": 1}
+NEG = {"unlock": -2, "hack": -3, "exploit": -3, "drop": -1, "fall": -1, "plunge": -2, "crash": -2, "slump": -2, "bear": -1,
+       "lawsuit": -2, "delist": -3, "outage": -2, "sell-off": -2, "selloff": -2, "dump": -2, "decline": -1, "tumble": -2,
+       "baisse": -1, "chute": -2, "plonge": -2, "piratage": -3, "déblocage": -2, "panne": -2, "sec sues": -2}
+
+
+def tone(t):
+    t = t.lower(); return max(-3, min(3, sum(w for k, w in {**POS, **NEG}.items() if k in t)))
+
+
+def coin_name(sym):
+    """Nom complet via CoinGecko (pour éviter les homonymes : 'S', 'M', 'ME'…)."""
+    j, _ = get_json("https://api.coingecko.com/api/v3/search", dict(query=sym), timeout=10)
+    if not j: return None
+    c = [x for x in j.get("coins", []) if x.get("symbol", "").upper() == sym.upper()]
+    c.sort(key=lambda x: x.get("market_cap_rank") or 10 ** 9)
+    return c[0]["name"] if c else None
+
+
+def news(sym, name=None, days=7):
+    """DataFrame date/titre/source/lien/ton + résumé (score, unlock, listing)."""
+    q = f'"{name}"' if name and len(name) > 2 else f"{sym} crypto"
+    items = []
+    for hl, gl, ceid in (("fr", "FR", "FR:fr"), ("en-US", "US", "US:en")):
+        url = f"https://news.google.com/rss/search?q={quote(q + f' when:{days}d')}&hl={hl}&gl={gl}&ceid={ceid}"
+        try:
+            r = SESSION.get(url, timeout=10)
+            if r.status_code != 200: continue
+            root = ET.fromstring(r.content)
+        except Exception:
+            continue
+        for it in root.iter("item"):
+            title = html.unescape(it.findtext("title") or "")
+            try:
+                dt = pd.Timestamp(parsedate_to_datetime(it.findtext("pubDate"))).tz_convert("UTC")
+            except Exception:
+                dt = pd.NaT
+            src = it.findtext("source") or "Google News"
+            items.append({"date": dt, "titre": title, "source": src, "lien": it.findtext("link") or ""})
+    df = pd.DataFrame(items, columns=["date", "titre", "source", "lien"])
+    now = pd.Timestamp.now(tz="UTC")
+    summary = {"score": 0.0, "unlock": False, "listing": False, "hack": False, "n": 0}
+    if not len(df): return df, summary
+    df = df[df.date.isna() | (df.date >= now - pd.Timedelta(days=days))]
+    df["clé"] = df.titre.str.lower().str.replace(r"[^a-z0-9 ]", "", regex=True).str[:60]
+    df = df.drop_duplicates("clé").drop(columns="clé").sort_values("date", ascending=False).reset_index(drop=True)
+    df["ton"] = df.titre.map(tone)
+    age = ((now - df.date).dt.total_seconds() / 3600).fillna(96)
+    w = np.exp(-age / 48) * (age <= 72)
+    low = df.titre.str.lower()
+    summary = {"score": float((w * df.ton).sum() / w.sum() / 3) if w.sum() > 0 else 0.0,
+               "unlock": bool(low.str.contains("unlock|déblocage").any()),
+               "listing": bool((low.str.contains(r"\blist(?:s|ing|ed)\b|cotation|coinbase adds") & ~low.str.contains("delist")).any()),
+               "hack": bool(low.str.contains("hack|exploit|piratage").any()), "n": len(df)}
+    return df, summary

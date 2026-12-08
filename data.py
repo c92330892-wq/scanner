@@ -1,0 +1,139 @@
+"""Récupération des données de marché (publiques, sans clé)."""
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pandas as pd
+import requests
+
+QUOTE = "USDT"
+TIMEOUT = 12
+UA = {"User-Agent": "Mozilla/5.0 (scanner-app)"}
+SESSION = requests.Session()
+SESSION.headers.update(UA)
+
+# Binance : le miroir public répond depuis les serveurs américains (api.binance.com renvoie 451)
+BINANCE_HOSTS = ["https://data-api.binance.vision", "https://api.binance.com"]
+TF_BINANCE = {"5m": "5m", "15m": "15m", "1h": "1h", "4h": "4h", "1d": "1d"}
+TF_OKX = {"5m": "5m", "15m": "15m", "1h": "1H", "4h": "4H", "1d": "1Dutc"}
+TF_MIN = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
+
+STABLES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "EUR", "EURI", "USD1", "XUSD", "PAXG", "XAUT", "AEUR", "USDE",
+           "BFUSD", "RLUSD", "USDS", "PYUSD", "GBP", "TRY", "BRL", "USDT", "UST", "USTC", "FRAX", "USDD", "EURC", "GUSD",
+           "LUSD", "USDB", "USDG", "USD0", "USDF", "USDTB", "WBTC", "WBETH", "BETH", "STETH"}
+# Actions tokenisées (CRWVB, TSLAX, NVDAON…) : on compare au ticker boursier, avec ou sans suffixe B / X / ON
+STOCKS = {"AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "INTC", "COIN", "MSTR", "HOOD",
+          "CRWV", "CRCL", "PLTR", "SPY", "QQQ", "IWM", "GLD", "SLV", "DIA", "VOO", "AVGO", "ORCL", "UBER", "ABNB", "BABA",
+          "PYPL", "SHOP", "SNOW", "CRM", "ADBE", "DIS", "NKE", "KO", "PEP", "MCD", "WMT", "JPM", "GS", "BRK", "LLY", "UNH",
+          "XOM", "CVX", "TSM", "ASML", "ARM", "SMCI", "QCOM", "IBM", "GME", "AMC", "RDDT", "RBLX", "CRWD", "NET",
+          "PANW", "ACN", "JNJ", "MRK", "PFE", "ABBV", "TMO", "COST", "BAC", "WFC", "CSCO", "TXN", "LIN", "APP", "SOFI",
+          "RIVN", "LCID", "NIO", "CAT", "LMT", "RTX", "NOC", "OKLO", "IONQ", "RGTI", "QBTS", "HIMS", "CVNA", "ASTS",
+          "RKLB", "SPOT", "DELL", "HPQ", "ANET", "MRVL", "KLAC", "LRCX", "AMAT", "SNPS", "CDNS", "BMNR", "SBET", "GLXY",
+          "CIFR", "IREN", "MARA", "RIOT", "CLSK", "HUT", "BITF", "WULF", "CORZ", "BTDR", "SBUX", "TGT", "ZM"}
+
+
+def is_stock(sym):
+    return sym in STOCKS or any(len(t) >= 3 and sym in (t + "B", t + "X", t + "ON") for t in STOCKS)
+
+
+def excluded(sym):
+    lev = re.fullmatch(r"(BTC|ETH|BNB|XRP|ADA|DOT|LINK|TRX|LTC|XLM|EOS|SXP|FIL|YFI|AAVE|UNI|SUSHI|1INCH|BCH|XTZ)(UP|DOWN|BULL|BEAR)", sym)
+    return (not sym or sym in STABLES or is_stock(sym) or bool(lev)      # tokens à levier (BTCUP…) mais pas JUP
+            or sym.startswith("USD") or sym.endswith("USD"))
+
+
+def get_json(url, params=None, timeout=TIMEOUT):
+    """GET qui ne lève jamais : renvoie (json ou None, message d'état)."""
+    try:
+        r = SESSION.get(url, params=params, timeout=timeout)
+        if r.status_code != 200:
+            return None, f"HTTP {r.status_code}"
+        return r.json(), "ok"
+    except Exception as e:  # réseau, JSON invalide…
+        return None, type(e).__name__
+
+
+# ---------- univers ----------
+def universe(n=150):
+    """Top n paires USDT spot Binance par volume 24h (repli : OKX)."""
+    for h in BINANCE_HOSTS:
+        j, st = get_json(h + "/api/v3/ticker/24hr", timeout=20)
+        if isinstance(j, list) and j:
+            rows = [(t["symbol"][:-4], float(t["quoteVolume"]), float(t["lastPrice"]), float(t["priceChangePercent"]))
+                    for t in j if t["symbol"].endswith(QUOTE) and int(t.get("count", 1)) > 0]
+            df = pd.DataFrame(rows, columns=["crypto", "volume 24h $", "prix", "var 24h %"])
+            df = df[~df.crypto.map(excluded)].sort_values("volume 24h $", ascending=False).head(n)
+            df["source"] = "binance"
+            return df.reset_index(drop=True)
+    j, st = get_json("https://www.okx.com/api/v5/market/tickers", dict(instType="SPOT"), timeout=20)
+    if j and j.get("data"):
+        rows = []
+        for t in j["data"]:
+            base, _, q = t["instId"].partition("-")
+            if q != QUOTE: continue
+            last, op = float(t["last"] or 0), float(t["sodUtc0"] or 0)
+            rows.append((base, float(t["volCcy24h"] or 0), last, (last / op - 1) * 100 if op else np.nan))
+        df = pd.DataFrame(rows, columns=["crypto", "volume 24h $", "prix", "var 24h %"])
+        df = df[~df.crypto.map(excluded)].sort_values("volume 24h $", ascending=False).head(n)
+        df["source"] = "okx"
+        return df.reset_index(drop=True)
+    raise RuntimeError("Ni Binance ni OKX ne répondent : vérifie la connexion du serveur.")
+
+
+# ---------- bougies ----------
+def _frame(rows, cols):
+    df = pd.DataFrame(rows, columns=cols)
+    df.index = pd.to_datetime(pd.to_numeric(df.pop("t")), unit="ms", utc=True)
+    return df.astype(float).sort_index()
+
+
+def candles_binance(sym, tf, n=1000):
+    for h in BINANCE_HOSTS:
+        j, st = get_json(h + "/api/v3/klines", dict(symbol=sym + QUOTE, interval=TF_BINANCE[tf], limit=min(n, 1000)))
+        if isinstance(j, list) and j:
+            rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7]] for x in j]
+            return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd"])
+    return None
+
+
+def candles_okx(sym, tf, n=1000):
+    inst, bar = f"{sym}-{QUOTE}", TF_OKX[tf]
+    j, st = get_json("https://www.okx.com/api/v5/market/candles", dict(instId=inst, bar=bar, limit=300))
+    if not j or not j.get("data"): return None
+    rows = j["data"]
+    while len(rows) < n:
+        j, st = get_json("https://www.okx.com/api/v5/market/history-candles", dict(instId=inst, bar=bar, after=rows[-1][0], limit=100))
+        if not j or not j.get("data"): break
+        rows += j["data"]; time.sleep(0.12)
+    rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7]] for x in rows]
+    return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd"]).tail(n)
+
+
+def candles(sym, tf, n=1000, source="binance"):
+    """Renvoie (bougies clôturées, dernier prix) ou (None, None)."""
+    order = (candles_binance, candles_okx) if source != "okx" else (candles_okx, candles_binance)
+    for f in order:
+        df = f(sym, tf, n)
+        if df is not None and len(df) > 30:
+            df = df[~df.index.duplicated()]
+            price = df.close.iat[-1]
+            if df.index[-1] + pd.Timedelta(minutes=TF_MIN[tf]) > pd.Timestamp.now(tz="UTC"):
+                df = df.iloc[:-1]          # bougie en cours retirée des calculs
+            return df, price
+    return None, None
+
+
+def many_candles(syms, tf, n=1000, source="binance", workers=10, progress=None):
+    out, done = {}, 0
+    with ThreadPoolExecutor(workers) as pool:
+        futs = {s: pool.submit(candles, s, tf, n, source) for s in syms}
+        for s, f in futs.items():
+            try:
+                df, p = f.result()
+                if df is not None: out[s] = (df, p)
+            except Exception:
+                pass
+            done += 1
+            if progress: progress(done, len(syms))
+    return out
