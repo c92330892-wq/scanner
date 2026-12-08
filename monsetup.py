@@ -298,11 +298,11 @@ X = dict(PRESET="normal",   # EMA « serrées » : écart EMA200−EMA20 ≤ 3 A
          COOLDOWN=24)
 
 
-def detect_cross(df, preset=None):
+def detect_cross(df, preset=None, over=(50, 100, 200)):
     """EMA rangées 200>100>50>20 et serrées, puis l'EMA20 passe au-dessus des EMA 50, 100 et 200."""
     from verify import compression_array
     m, E, A = compression_array(df, setups.EMA_PRESETS[preset or X["PRESET"]])
-    top = np.maximum(np.maximum(E[50], E[100]), E[200])
+    top = np.max([E[p] for p in over], axis=0)          # l'EMA20 doit passer au-dessus de ces EMA
     lo, cl, r = df.low.to_numpy(), df.close.to_numpy(), df.RSI.to_numpy()
     up = np.flatnonzero((E[20][1:] > top[1:]) & (E[20][:-1] <= top[:-1])) + 1
     out, last = [], -10 ** 9
@@ -352,17 +352,25 @@ def cloud(df):
     return np.fmax(a, b).to_numpy(), np.fmin(a, b).to_numpy()
 
 
-def ema_top(df):
-    return np.maximum(np.maximum(df.EMA50.to_numpy(), df.EMA100.to_numpy()), df.EMA200.to_numpy())
+ENTRY_OVER = (50, 100)   # entrée « nuage » : l'EMA20 passe au-dessus des EMA 50 et 100 (pas besoin d'attendre la 200)
+EXIT_EMA = 100           # sortie : l'EMA20 repasse sous l'EMA100
+
+
+def ema_top(df, over=ENTRY_OVER):
+    return np.max([df[f"EMA{p}"].to_numpy() for p in over], axis=0)
+
+
+def exit_line(df):
+    return df[f"EMA{EXIT_EMA}"].to_numpy()
 
 
 def detect_cloud(df):
-    """EMA serrées + l'EMA20 passe au-dessus des 3 autres, ET le prix clôture au-dessus du nuage Ichimoku
+    """EMA serrées + l'EMA20 passe au-dessus des EMA 50 et 100, ET le prix clôture au-dessus du nuage Ichimoku
     (il en sort : il était dans le nuage ou dessous dans les 12 bougies avant). Signal quand les deux sont vrais."""
     ctop, _ = cloud(df)
     cl, e20, top = df.close.to_numpy(), df.EMA20.to_numpy(), ema_top(df)
     n, out, last = len(df), [], -10 ** 9
-    for s in detect_cross(df):
+    for s in detect_cross(df, over=ENTRY_OVER):
         k0 = s["conf"]
         for j in range(k0, min(n, k0 + Y["WIN"] + 1)):
             if e20[j] <= top[j]: break                                  # l'EMA20 est déjà retombée
@@ -376,7 +384,7 @@ def detect_cloud(df):
 
 
 def ema_exit(lo, cl, e20, top, j, entry, stop, H):
-    """Sortie à la 1re clôture où l'EMA20 repasse sous les EMA 50/100/200 ; stop de sécurité. En R, frais compris."""
+    """Sortie à la 1re clôture où l'EMA20 repasse sous `top` (l'EMA100) ; stop de sécurité. En R, frais compris."""
     R = entry - stop; end = min(len(cl) - 1, j + H)
     if end <= j or R <= 0: return None
     for k in range(j + 1, end + 1):
@@ -397,7 +405,7 @@ def live_cloud(df, price, fresh=6):
 
 def exit_now(df, recent=3, look=200):
     """🔴 Sortie : un signal « nuage » dans les `look` dernières bougies, et l'EMA20 vient de repasser sous les autres."""
-    n = len(df); e20, top = df.EMA20.to_numpy(), ema_top(df)
+    n = len(df); e20, top = df.EMA20.to_numpy(), exit_line(df)
     S = [s for s in detect_cloud(df) if s["conf"] >= n - look]
     if not S: return None
     s = S[-1]
@@ -439,7 +447,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         if len(df) < 400: continue
         df = setups.enrich(df)
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
-        top = ema_top(df)
+        top = exit_line(df)
         vol = df["volume"].to_numpy() if "volume" in df else None
         start = len(df) - days * bpd - H
         def add(kind, j, e, stop):
@@ -538,7 +546,7 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
         start = max(300, len(df) - days * bpd - H)
         cut = start + int((len(df) - H - start) * SEL["TRAIN"])
-        sigs = {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df); top = ema_top(df)
+        sigs = {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df); top = exit_line(df)
         for s in sigs:
             j, e, stop = s["conf"], s["entry"], s["stop"]
             if j < start: continue
