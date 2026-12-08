@@ -24,6 +24,8 @@ FEATS = {
     "BTC 4 h %": "variation de BTC sur les 4 dernières heures",
     "liquidité 24 h M$": "volume échangé sur 24 h (millions $)",
     "heure (UTC)": "heure du signal",
+    "déjà monté 4 h %": "hausse entre le plus bas des 4 dernières heures et l'entrée",
+    "déjà monté (ATR)": "même chose, en ATR (tient compte de la volatilité de la crypto)",
 }
 
 
@@ -80,6 +82,8 @@ def collect(top_n=100, tf="5m", days=20, progress=None):
                 "BTC 4 h %": b,
                 "liquidité 24 h M$": vusd[max(0, k - bpd):k + 1].sum() / 1e6,
                 "heure (UTC)": df.index[k].hour,
+                "déjà monté 4 h %": (e / lo[k - h4:k + 1].min() - 1) * 100,
+                "déjà monté (ATR)": (e - lo[k - h4:k + 1].min()) / A[k],
             })
     say(1.0, "Terminé")
     x = pd.DataFrame(rows)
@@ -132,6 +136,33 @@ def analyse(x, min_gap=0.2):
     return t.sort_values(["_r", "écart"], ascending=[True, False]).drop(columns="_r")
 
 
+COMBO = (("pente EMA200 %", "≤", 2), ("volatilité %", ">", 1), ("déjà monté (ATR)", "≤", 2))   # seuil = tiers n° de la 1re moitié
+
+
+def combos(x):
+    """Filtres seuls puis combinés. Seuils fixés sur la 1re moitié, résultats sur les deux moitiés."""
+    a = x[x.moitié == "1re"]
+    th = {f: np.nanquantile(a[f], q / 3) for f, _, q in COMBO}
+    lab = {"pente EMA200 %": "EMA200 en baisse", "volatilité %": "volatilité pas trop faible", "déjà monté (ATR)": "pas déjà trop monté"}
+    masks = {f: (x[f] <= th[f]) if op == "≤" else (x[f] > th[f]) for f, op, _ in COMBO}
+    out = []
+    def row(name, m):
+        r = {"filtre": name}
+        for h in ("1re", "2e"):
+            z = x[m & (x.moitié == h)]
+            r[f"R {h}"] = round(z.R.mean(), 2) if len(z) else np.nan
+            r[f"n {h}"] = len(z)
+            r[f"gagnants {h} %"] = round(z.gagné.mean() * 100) if len(z) else np.nan
+        out.append(r)
+    row("tous les signaux", pd.Series(True, index=x.index))
+    for f, op, _ in COMBO:
+        row(f"{lab[f]} ({f} {op} {th[f]:.3g})", masks[f])
+    m = masks["pente EMA200 %"] & masks["volatilité %"]
+    row("EMA200 en baisse + volatilité", m)
+    row("les 3 ensemble", m & masks["déjà monté (ATR)"])
+    return pd.DataFrame(out)
+
+
 def text(V):
     x = V["cas"]
     if not len(x): return "Aucun signal."
@@ -144,4 +175,8 @@ def text(V):
         lines.append(f"{r['verdict']} {r['critère']} [{r['seuils']}] : "
                      f"bas {r['bas 1re']:+.2f}|{r['bas 2e']:+.2f} (n{r['n bas']}) · moyen {r['moyen 1re']:+.2f}|{r['moyen 2e']:+.2f} (n{r['n moyen']}) · "
                      f"haut {r['haut 1re']:+.2f}|{r['haut 2e']:+.2f} (n{r['n haut']})")
+    c = combos(x)
+    lines.append("Filtres (seuils fixés sur la 1re moitié) — R moyen 1re | 2e moitié :")
+    for _, r in c.iterrows():
+        lines.append(f"  {r['filtre']} : {r['R 1re']:+.2f} | {r['R 2e']:+.2f} (n {r['n 1re']}|{r['n 2e']}, gagnants {r['gagnants 1re %']}|{r['gagnants 2e %']} %)")
     return "\n".join(lines)

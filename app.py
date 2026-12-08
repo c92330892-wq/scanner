@@ -481,6 +481,10 @@ with tab4:
                 show = pd.DataFrame({"critère": T_["critère"], "v": T_["verdict"],
                                      **{g: [f"{a_:+.2f} | {b_:+.2f}" for a_, b_ in zip(T_[f"{g} 1re"], T_[f"{g} 2e"])] for g in ("bas", "moyen", "haut")}})
                 st.dataframe(show, hide_index=True, width="stretch")
+            C_ = features.combos(F_["cas"])
+            st.markdown("**Filtres combinés** (seuils fixés sur la 1re moitié, R moyen 1re | 2e moitié) :")
+            st.dataframe(pd.DataFrame({"filtre": C_["filtre"], "R": [f"{a_:+.2f} | {b_:+.2f}" for a_, b_ in zip(C_["R 1re"], C_["R 2e"])],
+                                       "cas": [f"{a_} | {b_}" for a_, b_ in zip(C_["n 1re"], C_["n 2e"])]}), hide_index=True, width="stretch")
             st.code(features.text(F_), language=None)
             ex_kind = st.radio("Exemples à regarder", ["ratés", "réussis"], horizontal=True, key="f_ex")
             for _, r in features.examples(F_["cas"], ex_kind).iterrows():
@@ -488,7 +492,8 @@ with tab4:
                     st.markdown(f"**{tv(r['crypto'])}** · {r['date'].tz_convert(TZ):%d/%m à %H:%M} ({TFN[F_['tf']]}) · "
                                 f"résultat **{r['R']:+.2f} R** · hausse max 4 h +{r['hausse max 4 h %']:.1f} % · baisse max 4 h {r['baisse max 4 h %']:.1f} %")
                     st.caption(f"Entrée {fp(r['entrée'])} · stop {fp(r['stop'])} ({-r['risque %']:.1f} %) · volume ×{r['volume x']:.1f} · "
-                               f"BTC 4 h {r['BTC 4 h %']:+.1f} % · RSI {r['RSI']:.0f} · 1re résistance +{r['1re résistance %']:.1f} %")
+                               f"BTC 4 h {r['BTC 4 h %']:+.1f} % · RSI {r['RSI']:.0f} · 1re résistance +{r['1re résistance %']:.1f} % · "
+                               f"déjà monté +{r['déjà monté 4 h %']:.1f} % depuis le bas 4 h")
                     ex_chart(r, F_["tf"], key=f"ex_{r['crypto']}_{r['date']:%m%d%H%M}")
         elif F_:
             st.markdown("Aucun signal sur l'historique.")
