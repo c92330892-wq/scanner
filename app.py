@@ -50,6 +50,33 @@ def chart(df, lines=(), n=160, title="", key=None):
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
 
 
+def setup_chart(h, title, key):
+    """Ton setup tel que le code le voit : ligne rouge (creux du prix), verte (creux du RSI), orange (oblique du RSI cassée)."""
+    from plotly.subplots import make_subplots
+    df = h["df"]; a, b, h1, k = h["a"], h["b"], h["h1"], h["brk"]
+    i0 = max(0, min(a, h1) - 25); d = df.iloc[i0:]; x = d.index.tz_convert(TZ); X = lambda i: df.index[i].tz_convert(TZ)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], vertical_spacing=0.03)
+    fig.add_trace(go.Candlestick(x=x, open=d.open, high=d.high, low=d.low, close=d.close, name="prix",
+                                 increasing_line_color="#16a34a", decreasing_line_color="#dc2626"), 1, 1)
+    for p, c in COL.items():
+        fig.add_trace(go.Scatter(x=x, y=d[f"EMA{p}"], name=f"EMA{p}", line=dict(color=c, width=1.3)), 1, 1)
+    lo = df.low.to_numpy(); r = df.RSI.to_numpy()
+    fig.add_trace(go.Scatter(x=[X(a), X(b)], y=[lo[a], lo[b]], mode="lines+markers", name="ligne rouge",
+                             line=dict(color="#dc2626", width=3)), 1, 1)
+    for y, lab, c in ((h["entrée"], "entrée", "#2b6cff"), (h["stop"], "stop", "#991b1b"), (h["objectif"], "objectif", "#16a34a")):
+        fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), annotation_text=lab, annotation_position="top left", row=1, col=1)
+    fig.add_trace(go.Scatter(x=x, y=d.RSI, name="RSI", line=dict(color="#7c3aed", width=1.2)), 2, 1)
+    fig.add_trace(go.Scatter(x=[X(a), X(b)], y=[r[a], r[b]], mode="lines+markers", name="ligne verte",
+                             line=dict(color="#16a34a", width=3)), 2, 1)
+    fig.add_trace(go.Scatter(x=[X(h1), X(k)], y=[r[h1], r[h1] + h["slope"] * (k - h1)], mode="lines", name="ligne orange",
+                             line=dict(color="#f59e0b", width=3)), 2, 1)
+    fig.add_trace(go.Scatter(x=[X(h["conf"])], y=[df.close.iat[h["conf"]]], mode="markers", name="signal",
+                             marker=dict(symbol="triangle-up", size=13, color="#2b6cff")), 1, 1)
+    fig.update_layout(height=520, margin=dict(l=0, r=0, t=30, b=0), title=title, xaxis_rangeslider_visible=False,
+                      showlegend=False, hovermode="x unified")
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
+
+
 def pos_flat(pos):
     st.markdown("**🧲 Positions (futures, spot, Corée)**")
     for v in pos.get("verdict", []): st.markdown("• " + v)
@@ -101,8 +128,8 @@ tab1, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie",
 # ======================= SCANNER =======================
 with tab1:
     st.markdown("### 🔎 Ton setup")
-    st.caption("EMA 200 > 100 > 50 > 20 · le prix stagne sur un support (rouge) · creux du RSI montants (vert) · "
-               "cassure de la droite baissière du RSI (orange) → entrée au 2e creux. Pas un conseil financier.")
+    st.caption("EMA rangées 200 > 100 > 50 > 20 et prix sous les quatre · le prix stagne sur un support (rouge) · creux du RSI "
+               "montants (vert) · cassure de l'oblique baissière du RSI (orange) → entrée au 2e creux. Pas un conseil financier.")
     with st.expander("⚙️ Réglages"):
         c1, c2 = st.columns(2)
         tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="m_tf")
@@ -135,8 +162,8 @@ with tab1:
                 st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} (sous la ligne rouge), vendre la moitié à {fp(tg)}.")
                 for a in h["alertes"][:3]: st.markdown(f"⚠️ {a}")
                 with st.expander("📈 Graphique"):
-                    chart(h["df"], [(h["support"], "ligne rouge", "#dc2626"), (e, "entrée", "#2b6cff"), (stop, "stop", "#991b1b"),
-                                    (tg, "objectif", "#16a34a")], n=150, title=lab, key=f"ch_scan_{h['crypto']}")
+                    setup_chart(h, lab, key=f"ch_scan_{h['crypto']}")
+                    st.caption("Rouge : les deux creux du prix · verte : les creux du RSI · orange : l'oblique du RSI, jusqu'à sa cassure · ▲ : signal.")
         W = S.get("watch", [])
         if W:
             st.markdown(f"**🟡 À surveiller** ({len(W)}) : le prix revient sur la ligne rouge avec un RSI plus haut, "

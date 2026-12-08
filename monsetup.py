@@ -34,14 +34,17 @@ def detect(df):
         a = prev[np.argmin(lo[prev])]
         # 1. contexte : EMA rangées 200 > 100 > 50 > 20 au 1er creux
         if not (E[200][a] > E[100][a] > E[50][a] > E[20][a]): continue
+        # 1 bis. au 2e creux : EMA toujours rangées et prix sous les quatre EMA (sous l'EMA20, la plus basse)
+        if not (E[200][b] > E[100][b] > E[50][b] > E[20][b] and cl[b] < E[20][b]): continue
         # 2. ligne rouge : le prix stagne (2e creux au même niveau que le 1er)
         if abs(lo[b] - lo[a]) > max(P["SAME_LEVEL_ATR"] * A[b], P["SAME_LEVEL_PCT"] / 100 * lo[a]): continue
         # 3. ligne verte : creux du RSI montants, le 1er en zone basse
         if not (r[a] <= P["RSI_LOW_MAX"] and r[b] >= r[a] + P["RSI_GAP"]): continue
         # 4. ligne orange : droite baissière du RSI (deux sommets descendants, jamais dépassée entre les deux
         #    ni jusqu'au 2e creux), cassée au 2e creux ou juste après
-        brk = orange_break(r, rph, a, b, conf, n)
-        if brk is None: continue
+        ob = orange_break(r, rph, a, b, conf, n)
+        if ob is None: continue
+        brk, h1, slope = ob
         conf = max(conf, brk)                  # entrée au 2e creux, ou à la cassure de l'orange si elle arrive juste après
         # entrée au 2e creux, ou à la cassure de l'orange si elle arrive juste après
         # entrée au 2e creux
@@ -60,14 +63,14 @@ def detect(df):
                 late = k; break
         out.append(dict(a=a, b=b, conf=conf, entry=entry, stop=stop, support=support, inv=inv, late=late,
                         late_entry=cl[late] if late is not None else None,
-                        rsi=f"{r[a]:.0f} → {r[b]:.0f}"))
+                        rsi=f"{r[a]:.0f} → {r[b]:.0f}", h1=h1, slope=slope, brk=brk))
         last = conf
     return out
 
 
 def orange_break(r, rph, a, b, conf, n):
     """Droite orange : depuis un sommet du RSI (entre a-48 et le 2e creux), la droite baissière la plus basse qui reste
-    au-dessus du RSI jusqu'au 2e creux (elle s'appuie donc sur un 2e point). Renvoie la 1re bougie qui la casse, sinon None."""
+    au-dessus du RSI jusqu'au 2e creux (elle s'appuie donc sur un 2e point). Renvoie (1re bougie qui la casse, sommet de départ, pente), sinon None."""
     hs = rph[(rph >= max(0, a - 48)) & (rph < b - 3)]
     end = min(n, conf + P["BREAK_AFTER"] + 1)
     best = None
@@ -77,7 +80,7 @@ def orange_break(r, rph, a, b, conf, n):
         if not slope < 0: continue
         ts = np.arange(b + 1, end)
         k = ts[r[ts] > r[h1] + slope * (ts - h1) + 1]
-        if len(k) and (best is None or k[0] < best): best = int(k[0])
+        if len(k) and (best is None or k[0] < best[0]): best = (int(k[0]), int(h1), float(slope))
     return best
 
 
@@ -106,6 +109,7 @@ def watch(df, price, recent=4):
     if not len(prev): return None
     a = prev[np.argmin(lo[prev])]
     if not (E[200][a] > E[100][a] > E[50][a] > E[20][a]) or r[a] > P["RSI_LOW_MAX"]: return None
+    if not (E[200][-1] > E[100][-1] > E[50][-1] > E[20][-1] and df.close.iat[-1] < E[20][-1]): return None   # prix sous les 4 EMA
     k = n - recent + int(np.argmin(lo[-recent:]))              # creux en cours
     tol = max(P["SAME_LEVEL_ATR"] * A[-1], P["SAME_LEVEL_PCT"] / 100 * lo[a])
     if abs(lo[k] - lo[a]) > tol or lo[a:k].min() < lo[a] - tol: return None
