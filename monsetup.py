@@ -257,18 +257,21 @@ def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None):
     D = data.many_candles(U.crypto.tolist(), tf, 1000, src0,
                           progress=lambda i, k: say(0.05 + 0.75 * i / k, f"Bougies : {i}/{k}"))
     say(0.82, "Recherche du setup…")
-    hits, watch_list, errors = [], [], []
+    hits, watch_list, errors, exits = [], [], [], []
     for sym, (df, price) in D.items():
         try:
             df = setups.enrich(df)
-            s = live_cross(df, price) if setup == "croisement" else live(df, price)
+            s = {"croisement": live_cross, "nuage": live_cloud}.get(setup, live)(df, price)
             if s:
                 s["signal"] = s["entrée"]; s["entrée"] = max(price, s["entrée"])   # on achète au prix du moment
                 tg, src = target(df, s["entrée"], s["stop"], bar_min, "1re")
                 hits.append(dict(s, crypto=sym, prix=price, objectif=tg, objectif_type=src, df=df))
             else:
-                w = watch_cross(df, price) if setup == "croisement" else watch(df, price)
+                w = watch_cross(df, price) if setup in ("croisement", "nuage") else watch(df, price)
                 if w: watch_list.append(dict(w, crypto=sym, prix=price, df=df))
+            if setup == "nuage":
+                x = exit_now(df)
+                if x: exits.append(dict(x, crypto=sym, prix=price))
         except Exception as ex:
             errors.append(f"{sym} : {type(ex).__name__}")
     say(0.88, f"Positions et actualité de {len(hits)} crypto(s)…")
@@ -284,7 +287,7 @@ def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None):
     hits.sort(key=lambda h: (h["type"] == "tardive", h["age"]))
     say(1.0, "Terminé")
     watch_list.sort(key=lambda w: w.get("écart", w["prix"] / w["support"]))
-    return {"hits": hits, "watch": watch_list, "n": len(D), "tf": tf, "setup": setup, "erreurs": errors, "durée": time.time() - t0,
+    return {"hits": hits, "watch": watch_list, "n": len(D), "tf": tf, "setup": setup, "sorties": exits, "erreurs": errors, "durée": time.time() - t0,
             "heure": pd.Timestamp.now(tz="Europe/Paris")}
 
 
@@ -335,6 +338,78 @@ def watch_cross(df, price):
     return dict(niveau=top, stop=stop, support=stop, écart=(top / price - 1) * 100, rsi=round(float(df.RSI.iat[-1])))
 
 
+# ---------------- setup 3 : croisement des EMA + le prix sort du nuage Ichimoku ; sortie quand l'EMA20 recroise ----------------
+Y = dict(WIN=12)   # la sortie du nuage et le croisement des EMA doivent arriver à 12 bougies d'écart au plus
+
+
+def cloud(df):
+    """Haut et bas du nuage Ichimoku (9, 26, 52) à chaque bougie : les lignes calculées 26 bougies plus tôt."""
+    h, l = df.high, df.low
+    tenkan = (h.rolling(9).max() + l.rolling(9).min()) / 2
+    kijun = (h.rolling(26).max() + l.rolling(26).min()) / 2
+    a = ((tenkan + kijun) / 2).shift(26)
+    b = ((h.rolling(52).max() + l.rolling(52).min()) / 2).shift(26)
+    return np.fmax(a, b).to_numpy(), np.fmin(a, b).to_numpy()
+
+
+def ema_top(df):
+    return np.maximum(np.maximum(df.EMA50.to_numpy(), df.EMA100.to_numpy()), df.EMA200.to_numpy())
+
+
+def detect_cloud(df):
+    """EMA serrées + l'EMA20 passe au-dessus des 3 autres, ET le prix clôture au-dessus du nuage Ichimoku
+    (il en sort : il était dans le nuage ou dessous dans les 12 bougies avant). Signal quand les deux sont vrais."""
+    ctop, _ = cloud(df)
+    cl, e20, top = df.close.to_numpy(), df.EMA20.to_numpy(), ema_top(df)
+    n, out, last = len(df), [], -10 ** 9
+    for s in detect_cross(df):
+        k0 = s["conf"]
+        for j in range(k0, min(n, k0 + Y["WIN"] + 1)):
+            if e20[j] <= top[j]: break                                  # l'EMA20 est déjà retombée
+            if np.isnan(ctop[j]) or cl[j] <= ctop[j]: continue
+            if not (cl[max(0, j - Y["WIN"]):j] <= ctop[max(0, j - Y["WIN"]):j]).any(): break   # déjà au-dessus depuis longtemps
+            if j - last < X["COOLDOWN"] or s["stop"] >= cl[j]: break
+            out.append(dict(s, conf=j, croisement=k0, entry=cl[j]))
+            last = j
+            break
+    return out
+
+
+def ema_exit(lo, cl, e20, top, j, entry, stop, H):
+    """Sortie à la 1re clôture où l'EMA20 repasse sous les EMA 50/100/200 ; stop de sécurité. En R, frais compris."""
+    R = entry - stop; end = min(len(cl) - 1, j + H)
+    if end <= j or R <= 0: return None
+    for k in range(j + 1, end + 1):
+        if lo[k] <= stop: return (stop - entry - FEE * entry) / R, k - j
+        if e20[k] < top[k]: return (cl[k] - entry - FEE * entry) / R, k - j
+    return (cl[end] - entry - FEE * entry) / R, end - j
+
+
+def live_cloud(df, price, fresh=6):
+    n = len(df); e20, top = df.EMA20.to_numpy(), ema_top(df)
+    for s in reversed(detect_cloud(df)):
+        age = n - 1 - s["conf"]
+        if age > fresh: break
+        if e20[-1] > top[-1] and s["stop"] < price <= s["entry"] + P["MAX_CHASE_R"] * (s["entry"] - s["stop"]):
+            return dict(s, type="nuage", entrée=s["entry"], age=age)
+    return None
+
+
+def exit_now(df, recent=3, look=200):
+    """🔴 Sortie : un signal « nuage » dans les `look` dernières bougies, et l'EMA20 vient de repasser sous les autres."""
+    n = len(df); e20, top = df.EMA20.to_numpy(), ema_top(df)
+    S = [s for s in detect_cloud(df) if s["conf"] >= n - look]
+    if not S: return None
+    s = S[-1]
+    for k in range(s["conf"] + 1, n):
+        if e20[k] < top[k]:
+            if k >= n - recent:
+                return dict(entrée=s["entry"], sortie=df.close.iat[k], age=n - 1 - k,
+                            résultat=(df.close.iat[k] / s["entry"] - 1) * 100)
+            return None
+    return None
+
+
 # ---------------- vérification sur l'historique ----------------
 def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
     import data
@@ -347,7 +422,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
                           progress=lambda i, k: say(0.05 + 0.8 * i / k, f"Historique {i}/{k}"))
     say(0.9, "Rejeu du setup…")
     rng = np.random.default_rng(seed)
-    KINDS = ("croisement", "croisement serré", "2e creux", "tardive")
+    KINDS = ("nuage", "croisement", "croisement serré", "2e creux", "tardive")
     rows = {k: [] for k in KINDS} | {"hasard " + k: [] for k in KINDS}
     # filtre BTC : BTC au-dessus de sa moyenne 50 jours (clôture de la veille, pour ne rien voir du futur)
     try:
@@ -364,6 +439,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         if len(df) < 400: continue
         df = setups.enrich(df)
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
+        top = ema_top(df)
         vol = df["volume"].to_numpy() if "volume" in df else None
         start = len(df) - days * bpd - H
         def add(kind, j, e, stop):
@@ -385,6 +461,8 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
             t1, _ = target(past, e, stop, bar_min, "1re")
             rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
             if rr: o["R 2 temps"], o["obj 2 temps atteint"] = rr
+            rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
+            if rr: o["R EMA20"], o["obj EMA20 atteint"], o["durée EMA20 h"] = rr[0], rr[0] > 0, rr[1] * bar_min / 60
             rows[kind].append(o)
             for k in rng.integers(max(start, 300), len(df) - 2, 10):
                 ob = outcome(hi, lo, cl, k, cl[k], cl[k] * (1 - o["risque %"] / 100), H)
@@ -392,6 +470,8 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
                     ob["btc"] = btc_at(df.index[k]); rows["hasard " + kind].append(ob)
         for s in detect_cross(df):
             add("croisement", s["conf"], s["entry"], s["stop"])
+        for s in detect_cloud(df):
+            add("nuage", s["conf"], s["entry"], s["stop"])
         for s in detect_cross(df, "strict"):
             add("croisement serré", s["conf"], s["entry"], s["stop"])
         for s in detect(df):
@@ -402,7 +482,8 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         x = pd.DataFrame(x)
         if not len(x): return {}
         extra = {}
-        for lab in ("FVG", "sommet", "2 temps"):
+        if "durée EMA20 h" in x: extra["durée EMA20 h"] = x["durée EMA20 h"].median()
+        for lab in ("FVG", "sommet", "2 temps", "EMA20"):
             if f"R {lab}" in x:
                 extra[f"R moyen {lab}"] = x[f"R {lab}"].mean()
                 extra[f"objectif {lab} atteint %"] = x[f"obj {lab} atteint"].astype(float).mean() * 100
@@ -457,13 +538,15 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
         start = max(300, len(df) - days * bpd - H)
         cut = start + int((len(df) - H - start) * SEL["TRAIN"])
-        sigs = detect_cross(df) if setup == "croisement" else detect(df)
+        sigs = {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df); top = ema_top(df)
         for s in sigs:
             j, e, stop = s["conf"], s["entry"], s["stop"]
             if j < start: continue
             if cut - H <= j < cut: continue                    # pas de trade à cheval sur les deux périodes
-            t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
-            rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
+            if setup == "nuage": rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
+            else:
+                t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
+                rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
             if rr: rows.append(dict(crypto=sym, date=df.index[j], R=rr[0], gagné=rr[0] > 0, période="choix" if j < cut else "contrôle"))
     say(1.0, "Terminé")
     x = pd.DataFrame(rows)
