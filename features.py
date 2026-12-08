@@ -63,7 +63,8 @@ def collect(top_n=100, tf="5m", days=20, progress=None):
                 i = btc_c.index.searchsorted(t, side="right") - 1
                 if i - h4 >= 0: b = (btc_c.iat[i] / btc_c.iat[i - h4] - 1) * 100
             seg = slice(s["c0"], k + 1)
-            rows.append({
+            w = df[["open", "high", "low", "close", "EMA20", "EMA50", "EMA100", "EMA200"]].iloc[max(0, k - 150):k + 1 + h4 * 2]
+            rows.append({"_win": w, "stop": stop, "entrée": e,
                 "crypto": sym, "date": df.index[k], "R": rr[0], "gagné": rr[0] > 0,
                 "hausse max 4 h %": (hi[k + 1:k + 1 + h4].max() / e - 1) * 100,
                 "baisse max 4 h %": (lo[k + 1:k + 1 + h4].min() / e - 1) * 100,
@@ -86,6 +87,13 @@ def collect(top_n=100, tf="5m", days=20, progress=None):
         x = x.sort_values("date")
         x["moitié"] = np.where(x.date < x.date.iloc[len(x) // 2], "1re", "2e")
     return dict(tf=tf, days=days, n=len(D), cas=x)
+
+
+def examples(x, kind="ratés", n=5):
+    """Les n signaux les plus récents qui ont raté (stop touché, R ≤ −0,8) ou qui ont bien marché (R ≥ 1)."""
+    if not len(x): return x
+    y = x[x.R <= -0.8] if kind == "ratés" else x[x.R >= 1]
+    return y.sort_values("date", ascending=False).head(n)
 
 
 def analyse(x, min_gap=0.2):

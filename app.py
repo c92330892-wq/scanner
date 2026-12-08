@@ -101,6 +101,22 @@ def cross_chart(h, title, key):
     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
 
 
+def ex_chart(r, tf, key):
+    """Un signal passé : bougies, EMA, entrée, stop et ▲ au signal."""
+    d = r["_win"]; x = d.index.tz_convert(TZ)
+    fig = go.Figure(go.Candlestick(x=x, open=d.open, high=d.high, low=d.low, close=d.close, name="prix",
+                                   increasing_line_color="#16a34a", decreasing_line_color="#dc2626"))
+    for p, c in COL.items():
+        fig.add_trace(go.Scatter(x=x, y=d[f"EMA{p}"], name=f"EMA{p}", line=dict(color=c, width=1.3)))
+    for y, lab, c in ((r["entrée"], "entrée", "#2b6cff"), (r["stop"], "stop", "#991b1b")):
+        fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), annotation_text=lab, annotation_position="top left")
+    t = r["date"].tz_convert(TZ)
+    fig.add_trace(go.Scatter(x=[t], y=[r["entrée"]], mode="markers", marker=dict(symbol="triangle-up", size=13, color="#2b6cff")))
+    fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), xaxis_rangeslider_visible=False, showlegend=False,
+                      hovermode="x unified")
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
+
+
 def pos_flat(pos):
     st.markdown("**🧲 Positions (futures, spot, Corée)**")
     for v in pos.get("verdict", []): st.markdown("• " + v)
@@ -459,6 +475,14 @@ with tab4:
                                      **{g: [f"{a_:+.2f} | {b_:+.2f}" for a_, b_ in zip(T_[f"{g} 1re"], T_[f"{g} 2e"])] for g in ("bas", "moyen", "haut")}})
                 st.dataframe(show, hide_index=True, width="stretch")
             st.code(features.text(F_), language=None)
+            ex_kind = st.radio("Exemples à regarder", ["ratés", "réussis"], horizontal=True, key="f_ex")
+            for _, r in features.examples(F_["cas"], ex_kind).iterrows():
+                with st.container(border=True):
+                    st.markdown(f"**{tv(r['crypto'])}** · {r['date'].tz_convert(TZ):%d/%m à %H:%M} ({TFN[F_['tf']]}) · "
+                                f"résultat **{r['R']:+.2f} R** · hausse max 4 h +{r['hausse max 4 h %']:.1f} % · baisse max 4 h {r['baisse max 4 h %']:.1f} %")
+                    st.caption(f"Entrée {fp(r['entrée'])} · stop {fp(r['stop'])} ({-r['risque %']:.1f} %) · volume ×{r['volume x']:.1f} · "
+                               f"BTC 4 h {r['BTC 4 h %']:+.1f} % · RSI {r['RSI']:.0f} · 1re résistance +{r['1re résistance %']:.1f} %")
+                    ex_chart(r, F_["tf"], key=f"ex_{r['crypto']}_{r['date']:%m%d%H%M}")
         elif F_:
             st.markdown("Aucun signal sur l'historique.")
     with st.container(border=True):
