@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, scanner, verify, monsetup
+import data, setups, lecture, positions, news, scanner, verify, monsetup, zones
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, an):
+for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -152,9 +152,13 @@ tab1, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie",
 # ======================= SCANNER =======================
 with tab1:
     st.markdown("### 🔎 Ton setup")
-    m_setup = st.radio("Setup", ["nuage", "croisement", "2e creux"], horizontal=True, key="m_setup",
-                       format_func={"nuage": "EMA + nuage", "croisement": "EMA serrées + croisement", "2e creux": "2e creux RSI"}.get)
-    if m_setup == "nuage":
+    m_setup = st.radio("Setup", ["zones", "croisement", "nuage", "2e creux"], horizontal=True, key="m_setup",
+                       format_func={"zones": "Zones H1/H4", "nuage": "EMA + nuage", "croisement": "EMA serrées + croisement", "2e creux": "2e creux RSI"}.get)
+    if m_setup == "zones":
+        st.caption("Après un pump (+8 % en H1, +15 % en H4), le prix revient sur le **0,5 – 0,618** de Fibonacci de la jambe "
+                   "(souvent avec un FVG haussier) → quand l'**EMA20 repasse au-dessus de l'EMA50** dans ta petite unité, entrée. "
+                   "Stop sous le plus bas atteint dans la zone, signal pris seulement si le 0,382 vaut au moins 1,5 fois le risque · moitié au 0,382 · reste au 0,236. Pas un conseil financier.")
+    elif m_setup == "nuage":
         st.caption("EMA rangées 200 > 100 > 50 > 20 et **serrées** · l'EMA20 passe au-dessus des EMA 50 et 100 (pas besoin d'attendre la 200) **et** le prix "
                    "sort par le haut du nuage Ichimoku → entrée. **Sortie** quand l'EMA20 repasse sous l'EMA50. "
                    "Stop de sécurité sous la zone serrée. Pas un conseil financier.")
@@ -179,13 +183,49 @@ with tab1:
     if st.button("🔄 Analyser maintenant", type="primary", key="scan", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), m_setup, only, None if m_trend == "aucun" else m_trend)
+            st.session_state.res_scan = zones.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), only) if m_setup == "zones" else monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), m_setup, only, None if m_trend == "aucun" else m_trend)
         except Exception as e:
             st.error(f"Échec du scan : {type(e).__name__} : {e}")
             st.exception(e)
         bar.empty()
     S = st.session_state.get("res_scan")
-    if S and "hits" in S:
+    if S and S.get("zones"):
+        lab = TFN[S["tf"]]
+        st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos · déclencheur en {lab} · {S['durée']:.0f} s</p>",
+                    unsafe_allow_html=True)
+        if not S["hits"]: st.info("Aucune entrée en ce moment. **Pas de trade.**")
+        zlab = lambda w: f"zone {w['zone'].upper()}" + (" + FVG" if w["fvg"] else "")
+        for h in S["hits"]:
+            L_ = h["lev"]; e, stop = h["entrée"], h["stop"]
+            with st.container(border=True):
+                st.markdown(f"#### {tv(h['crypto'])} · 🟢 Entrer · {zlab(h)}")
+                quand = "à l'instant" if h["age"] == 0 else f"il y a {h['age']} bougie{'s' if h['age'] > 1 else ''} {lab}"
+                st.caption(f"Pump de +{h['hausse']:.0f} % · retour sur le 0,5 – 0,618 · EMA20 repassée au-dessus de l'EMA50 {quand} à {fp(h['signal'])}")
+                kv([("Entrée", fp(e), ""), ("Stop", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
+                    ("0,382", fp(L_[0.382]), f"{(L_[0.382] / e - 1) * 100:+.1f} %"), ("0,236", fp(L_[0.236]), f"{(L_[0.236] / e - 1) * 100:+.1f} %")])
+                st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)}. Au **0,382 ({fp(L_[0.382])})** : vendre la moitié et "
+                            f"remonter le stop à l'entrée. Le reste au **0,236 ({fp(L_[0.236])})**.")
+                with st.expander("📈 Graphique"):
+                    chart(h["df"], [(L_[0.236], "0,236", "#16a34a"), (L_[0.382], "0,382", "#16a34a"), (L_[0.5], "0,5", "#f59e0b"),
+                                    (L_[0.618], "0,618", "#f59e0b"), (L_[0.786], "0,786", "#991b1b"), (stop, "stop", "#991b1b")],
+                          n=300, title=lab, key=f"ch_z_{h['crypto']}")
+        if S["inzone"]:
+            st.markdown(f"**🟡 Dans la zone** ({len(S['inzone'])}) : le prix est revenu sur le 0,5 – 0,618, pas encore de signal {lab}.")
+            for w in S["inzone"][:12]:
+                L_ = w["lev"]
+                with st.container(border=True):
+                    st.markdown(f"**{tv(w['crypto'])}** · prix {fp(w['prix'])} · {zlab(w)} · pump +{w['hausse']:.0f} %")
+                    st.markdown(f"Zone **{fp(L_[0.618])} – {fp(L_[0.5])}** · invalidée sous {fp(L_[0.786])} · cibles {fp(L_[0.382])} puis {fp(L_[0.236])}. "
+                                f"👉 Attendre que l'EMA20 repasse au-dessus de l'EMA50 en {lab}.")
+                    with st.expander("📈 Graphique"):
+                        chart(w["df"], [(L_[0.382], "0,382", "#16a34a"), (L_[0.5], "0,5", "#f59e0b"), (L_[0.618], "0,618", "#f59e0b"),
+                                        (L_[0.786], "0,786", "#991b1b")], n=300, title=lab, key=f"ch_zi_{w['crypto']}")
+        if S["near"]:
+            st.markdown(f"**👀 Approche de la zone** ({len(S['near'])}) : " + " · ".join(
+                f"{w['crypto']} ({zlab(w)}, à {w['écart']:.1f} % du 0,5 = {fp(w['lev'][0.5])})" for w in S["near"][:15]))
+        if S.get("erreurs"):
+            st.caption(f"{len(S['erreurs'])} crypto(s) ignorée(s) (données incomplètes).")
+    elif S and "hits" in S:
         lab = TFN[S['tf']]
         st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos{' retenues' if only else ''} en {lab} · {S['durée']:.0f} s</p>",
                     unsafe_allow_html=True)
@@ -397,6 +437,28 @@ with tab4:
             st.code(monsetup.sel_text(R), language=None)
         elif R:
             st.markdown("Aucun signal trouvé sur l'historique.")
+    with st.container(border=True):
+        st.markdown("**🧭 Zones H1/H4 + déclencheur**")
+        st.caption("Rejoue les pumps suivis d'un retour sur le 0,5 – 0,618 (zones H1 et H4), avec deux entrées : ordre limite au 0,618 "
+                   "(stop sous le 0,786) ou déclencheur EMA20 > EMA50 dans l'unité choisie (M5 : 20 j, M15 : 60 j). « hasard % » = la chance "
+                   "de toucher le 0,382 avant le stop si le prix bougeait au hasard. Frais compris.")
+        z_tf = v_tf if v_tf in ("5m", "15m") else "15m"
+        if st.button(f"🧭 Tester les zones (déclencheur {TFN[z_tf]})", key="z_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_z = zones.backtest(v_n, z_tf, {"5m": 20, "15m": 60}[z_tf], lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        Z_ = st.session_state.get("res_z")
+        if Z_:
+            T_ = zones.summary(Z_["cas"])
+            if not len(T_): st.markdown("Aucune zone jouée sur l'historique.")
+            else:
+                st.markdown(f"{TFN[Z_['tf']]} · {Z_['days']} j · {Z_['n']} cryptos · trades au suivi complet seulement :")
+                st.dataframe(T_[["zone", "entrée", "groupe", "cas", "0,382 avant stop %", "hasard %", "R 2 temps", "R 0,382", "R 0,236"]]
+                             .rename(columns={"0,382 avant stop %": "0,382 %"}), hide_index=True, width="stretch")
+                st.code(zones.text(Z_), language=None)
     with st.container(border=True):
         st.markdown("**📌 Suivi d'une liste figée**")
         st.caption("Mesure ce qu'a donné une liste figée, uniquement sur les signaux apparus APRÈS la date où tu l'as figée, "
