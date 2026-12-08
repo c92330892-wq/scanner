@@ -354,28 +354,41 @@ with tab4:
             bar.empty()
         R = st.session_state.get("res_sel")
         if R and "verdict" in R:
-            a, b = R["contrôle_retenues"], R["contrôle_autres"]
-            st.markdown(R["verdict"])
+            allr = {"aucun": R, **R.get("filtres", {})}
+            rows_ = []
+            for f, r in allr.items():
+                if "contrôle_retenues" not in r: continue
+                a, b = r["contrôle_retenues"], r["contrôle_autres"]
+                rows_.append({"filtre": f, "v": r["verdict"][:1], "choisies R": round(a["R"], 2), "autres R": round(b["R"], 2),
+                              "trades": a["cas"], "liste": len(r.get("liste", []))})
             dc = R["début_contrôle"].tz_convert(TZ).strftime("%d/%m") if R.get("début_contrôle") is not None else "?"
-            st.markdown(f"Setup **{ {'nuage': 'EMA + nuage', 'croisement': 'EMA serrées + croisement'}[R['setup']] }** · période de contrôle (depuis le {dc}), en {TFN[R['tf']]}, frais compris :")
+            st.markdown(f"Setup **{ {'nuage': 'EMA + nuage', 'croisement': 'EMA serrées + croisement'}[R['setup']] }** · {TFN[R['tf']]} · "
+                        f"contrôle depuis le {dc}, frais compris. Une ligne par filtre de tendance (seuls les signaux pris quand le filtre "
+                        "était haussier comptent) :")
+            st.dataframe(pd.DataFrame(rows_).set_index("filtre"), width="stretch")
+            ok = [x for x in rows_ if x["v"] == "🟢"]
+            best = max(ok, key=lambda x: x["choisies R"])["filtre"] if ok else "aucun"
+            opts = [x["filtre"] for x in rows_]
+            fsel = st.selectbox("Voir / utiliser la liste du filtre", opts, index=opts.index(best) if best in opts else 0, key="sel_f")
+            r = allr[fsel]; a, b = r["contrôle_retenues"], r["contrôle_autres"]
+            st.markdown(r["verdict"])
             kv([("Choisies", f"{a['R']:+.2f} R", f"{a['cryptos']} cryptos · {a['cas']} trades · {a['gagnants']:.0f} % gagnants"),
                 ("Les autres", f"{b['R']:+.2f} R", f"{b['cryptos']} cryptos · {b['cas']} trades · {b['gagnants']:.0f} % gagnants")])
-            L = R.get("liste", [])
+            L = r.get("liste", [])
             if L:
                 st.markdown(f"**Liste pour le scan** ({len(L)}, choisie sur tout l'historique) : "
-                            + ", ".join(f"{r['crypto']} ({r['R']:+.1f} R · {r['signaux']})" for r in L))
-                if R["verdict"].startswith("🟢") or st.checkbox("Utiliser quand même cette liste", key="sel_force"):
+                            + ", ".join(f"{x['crypto']} ({x['R']:+.1f} R · {x['signaux']})" for x in L))
+                if r["verdict"].startswith("🟢") or st.checkbox("Utiliser quand même cette liste", key="sel_force"):
                     if st.button("✅ Utiliser cette liste dans le scanner", key="sel_use", width="stretch"):
-                        st.session_state.setdefault("retenues", {})[f"{R['setup']}|{R['tf']}"] = [r["crypto"] for r in L]
-                        monsetup.save_list(R)
-                        st.success(f"Le scanner {TFN[R['tf']]} (setup {R['setup']}) ne regardera que ces {len(L)} cryptos.")
+                        st.session_state.setdefault("retenues", {})[f"{R['setup']}|{R['tf']}"] = [x["crypto"] for x in L]
+                        monsetup.save_list(r, f"{R['setup']}|{R['tf']}")
+                        st.success(f"Le scanner {TFN[R['tf']]} (setup {R['setup']}) ne regardera que ces {len(L)} cryptos."
+                                   + (f" Dans le scanner, mets aussi « Filtre tendance du token » sur **{fsel}**." if fsel not in ("aucun", "BTC haussier") else "")
+                                   + (" N'entre que si BTC est au-dessus de sa moyenne 50 jours." if fsel == "BTC haussier" else ""))
             else:
                 st.markdown("Aucune crypto ne remplit les conditions.")
-            A_, B_ = R["contrôle_retenues"], R["contrôle_autres"]
-            st.code(f"Sélection {R['setup']} {R['tf']} · {R['days']} j · {R['n']} cryptos\n{R['verdict']}\n"
-                    f"Contrôle : choisies {A_['R']:+.2f} R ({A_['cryptos']} cryptos, {A_['cas']} trades, {A_['gagnants']:.0f} % gagnants) · "
-                    f"autres {B_['R']:+.2f} R ({B_['cryptos']} cryptos, {B_['cas']} trades, {B_['gagnants']:.0f} % gagnants)\n"
-                    "Liste : " + ", ".join(f"{r['crypto']} {r['R']:+.1f}R/{r['signaux']}" for r in R.get("liste", [])), language=None)
+            st.markdown("**📋 En texte** (icône de copie en haut à droite) :")
+            st.code(monsetup.sel_text(R), language=None)
         elif R:
             st.markdown("Aucun signal trouvé sur l'historique.")
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):

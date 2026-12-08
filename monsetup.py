@@ -594,37 +594,24 @@ SEL = dict(MIN_SIG=5,        # au moins 5 signaux sur la période de choix
 SAVE = __import__("pathlib").Path(__file__).with_name("retenues.json")
 
 
-def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
-    """Choisit les cryptos où le schéma a marché sur la 1re période, puis regarde si elles font encore mieux
-    que les autres sur la période suivante (jamais vue au moment du choix)."""
+def _btc_up(source):
+    """BTC au-dessus de sa moyenne 50 jours (clôture de la veille), par jour."""
     import data
-    say = progress or (lambda *a: None)
-    bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd; days = SEL_DAYS[tf]
-    say(0.02, "Liste des cryptos…")
-    U = data.universe(top_n)
-    D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, U.source.iat[0],
-                          progress=lambda i, k: say(0.05 + 0.8 * i / k, f"Historique {i}/{k}"))
-    say(0.88, "Rejeu du schéma crypto par crypto…")
-    rows = []
-    for sym, (df, _) in D.items():
-        if len(df) < 600: continue
-        df = setups.enrich(df)
-        hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
-        start = max(300, len(df) - days * bpd - H)
-        cut = start + int((len(df) - H - start) * SEL["TRAIN"])
-        sigs = {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df); top = exit_line(df)
-        for s in sigs:
-            j, e, stop = s["conf"], s["entry"], s["stop"]
-            if j < start: continue
-            if cut - H <= j < cut: continue                    # pas de trade à cheval sur les deux périodes
-            if setup == "nuage": rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
-            else:
-                t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
-                rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
-            if rr: rows.append(dict(crypto=sym, date=df.index[j], R=rr[0], gagné=rr[0] > 0, période="choix" if j < cut else "contrôle"))
-    say(1.0, "Terminé")
-    x = pd.DataFrame(rows)
-    out = dict(tf=tf, setup=setup, days=days, n=len(D), cas=len(x))
+    try:
+        bd, _ = data.candles("BTC", "1d", 400, source)
+        b = (bd.close > bd.close.rolling(50).mean()).shift(1)
+        b.index = b.index.normalize()
+        return b[~b.index.duplicated(keep="last")]
+    except Exception:
+        return None
+
+
+SEL_FILTERS = ("aucun", "BTC haussier", "SMA50 4h", "SMA50 1j", "structure 4h", "tout haussier")
+
+
+def _select(x):
+    """Choix sur la 1re période, contrôle sur la suivante, liste pour le direct sur tout l'historique."""
+    out = dict(cas=len(x))
     if not len(x): return out
     tr, te = x[x.période == "choix"], x[x.période == "contrôle"]
     g = tr.groupby("crypto").R.agg(["size", "mean"])
@@ -634,7 +621,6 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
     a, b = te[te.crypto.isin(keep)], te[~te.crypto.isin(keep)]
     out.update(retenues_choix=sorted(keep), contrôle_retenues=st(a), contrôle_autres=st(b),
                début_contrôle=te.date.min() if len(te) else None)
-    # liste pour le direct : même règle, sur tout l'historique
     ga = x.groupby("crypto").R.agg(["size", "mean"])
     live = ga[(ga["size"] >= SEL["MIN_SIG"]) & (ga["mean"] > 0)].sort_values("mean", ascending=False)
     out["liste"] = [dict(crypto=c, signaux=int(r["size"]), R=round(r["mean"], 2)) for c, r in live.iterrows()]
@@ -651,11 +637,77 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
     return out
 
 
-def save_list(res):
+def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
+    """Choisit les cryptos où le schéma a marché sur la 1re période, puis regarde si elles font encore mieux
+    que les autres sur la période suivante (jamais vue au moment du choix). Refait le tout pour chaque filtre de
+    tendance (on ne garde alors que les signaux pris quand le filtre était haussier)."""
+    import data
+    say = progress or (lambda *a: None)
+    bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd; days = SEL_DAYS[tf]
+    say(0.02, "Liste des cryptos…")
+    U = data.universe(top_n); src0 = U.source.iat[0]
+    D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, src0,
+                          progress=lambda i, k: say(0.05 + 0.75 * i / k, f"Historique {i}/{k}"))
+    say(0.82, "Tendance 4h et daily…")
+    syms = list(D)
+    H4 = data.many_candles(syms, "4h", days * 6 + 150, src0)
+    D1 = data.many_candles(syms, "1d", days + 80, src0)
+    btc = _btc_up(src0); step = pd.Timedelta(minutes=bar_min)
+    say(0.9, "Rejeu du schéma crypto par crypto…")
+    rows = []
+    for sym, (df, _) in D.items():
+        if len(df) < 600: continue
+        df = setups.enrich(df)
+        hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
+        start = max(300, len(df) - days * bpd - H)
+        cut = start + int((len(df) - H - start) * SEL["TRAIN"])
+        TS = trend_series(H4.get(sym, (None,))[0], D1.get(sym, (None,))[0])
+        sigs = {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df); top = exit_line(df)
+        for s in sigs:
+            j, e, stop = s["conf"], s["entry"], s["stop"]
+            if j < start: continue
+            if cut - H <= j < cut: continue                    # pas de trade à cheval sur les deux périodes
+            if setup == "nuage": rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
+            else:
+                t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
+                rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
+            if not rr: continue
+            T = df.index[j] + step
+            bv = None
+            if btc is not None:
+                v = btc.get(df.index[j].normalize())
+                bv = None if v is None or pd.isna(v) else bool(v)
+            rows.append(dict(crypto=sym, date=df.index[j], R=rr[0], gagné=rr[0] > 0, période="choix" if j < cut else "contrôle",
+                             **{"BTC haussier": bv}, **trend_at(TS, T)))
+    say(1.0, "Terminé")
+    x = pd.DataFrame(rows)
+    out = dict(tf=tf, setup=setup, days=days, n=len(D), cas=len(x))
+    if not len(x): return out
+    out.update(_select(x))
+    out["filtres"] = {}
+    for f in SEL_FILTERS[1:]:
+        if f in x: out["filtres"][f] = _select(x[x[f] == True])
+    return out
+
+
+def sel_text(R):
+    """Le résultat de la sélection, en texte à copier (tous les filtres)."""
+    def line(name, r):
+        if "contrôle_retenues" not in r: return f"{name} : aucun signal"
+        a, b = r["contrôle_retenues"], r["contrôle_autres"]
+        return (f"{name} : {r['verdict'][:1]} choisies {a['R']:+.2f} R ({a['cryptos']} cryptos, {a['cas']} trades, {a['gagnants']:.0f} %) · "
+                f"autres {b['R']:+.2f} R ({b['cryptos']} cryptos, {b['cas']} trades, {b['gagnants']:.0f} %) · liste {len(r.get('liste', []))}")
+    out = [f"Sélection {R['setup']} {R['tf']} · {R['days']} j · {R['n']} cryptos", line("aucun filtre", R)]
+    for f, r in R.get("filtres", {}).items(): out.append(line(f, r))
+    out.append("Liste (aucun filtre) : " + ", ".join(f"{r['crypto']} {r['R']:+.1f}R/{r['signaux']}" for r in R.get("liste", [])))
+    return "\n".join(out)
+
+
+def save_list(res, key=None):
     import json
     try: d = json.loads(SAVE.read_text())
     except Exception: d = {}
-    d[f"{res['setup']}|{res['tf']}"] = [r["crypto"] for r in res.get("liste", [])]
+    d[key or f"{res['setup']}|{res['tf']}"] = [r["crypto"] for r in res.get("liste", [])]
     try: SAVE.write_text(json.dumps(d))
     except Exception: pass
 
