@@ -639,11 +639,14 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
     live = ga[(ga["size"] >= SEL["MIN_SIG"]) & (ga["mean"] > 0)].sort_values("mean", ascending=False)
     out["liste"] = [dict(crypto=c, signaux=int(r["size"]), R=round(r["mean"], 2)) for c, r in live.iterrows()]
     if len(a) < 20: v = "⚪ Trop peu de trades sur la période de contrôle pour conclure (moins de 20)."
-    elif a.R.mean() > 0 and a.R.mean() - (b.R.mean() if len(b) else 0) >= 0.15:
-        v = "🟢 Ça tient : les cryptos choisies ont continué à mieux marcher sur une période qu'on n'avait pas regardée."
-    elif a.R.mean() <= (b.R.mean() if len(b) else 0):
-        v = "🔴 Ça ne tient pas : les cryptos choisies ne font pas mieux que les autres ensuite. C'était de la chance."
-    else: v = "🟡 Un peu mieux, mais pas assez net pour s'y fier."
+    else:
+        ra, rb = a.R.mean(), (b.R.mean() if len(b) else 0)
+        if ra - rb < 0.15:
+            v = "🔴 Ça ne tient pas : les cryptos choisies ne font pas mieux que les autres ensuite. C'était de la chance."
+        elif ra > 0:
+            v = "🟢 Ça tient : les cryptos choisies ont continué à mieux marcher sur une période qu'on n'avait pas regardée."
+        else:
+            v = "🟡 Le tri aide (les choisies perdent moins que les autres), mais le setup reste perdant même sur elles."
     out["verdict"] = v
     return out
 
