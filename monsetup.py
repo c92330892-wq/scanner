@@ -207,6 +207,22 @@ def r_result(hi, lo, cl, j, entry, stop, tg, H):
     return (px - entry - FEE * entry) / R, t < s
 
 
+def exit_diag(hi, lo, cl, j, entry, stop, r1, H):
+    """Diagnostic de sortie : la 1re résistance est-elle atteinte (en 48 h, avant le stop) ? De combien le prix
+    descend-il d'abord, monte-t-il au mieux ? Résultat si on sort tout à cette résistance (frais compris)."""
+    end = min(len(cl) - 1, j + H); R = entry - stop
+    if end <= j or R <= 0 or r1 is None: return None
+    h, l = hi[j + 1:end + 1], lo[j + 1:end + 1]
+    t = np.flatnonzero(h >= r1); s = np.flatnonzero(l <= stop)
+    t = t[0] if len(t) else 10 ** 9; s = s[0] if len(s) else 10 ** 9
+    px = r1 if t < s else stop if s < 10 ** 9 else cl[end]
+    return {"dist stop %": R / entry * 100, "dist R1 %": (r1 / entry - 1) * 100, "ratio": (r1 - entry) / R,
+            "R1 en 48 h": t < 10 ** 9, "R1 avant stop": t < s,
+            "baisse d'abord %": (l[:min(t, len(l) - 1) + 1].min() / entry - 1) * 100,
+            "hausse max %": (h[:min(s, len(h) - 1) + 1].max() / entry - 1) * 100 if s > 0 else 0.0,
+            "R net tout à R1": (px - entry - FEE * entry) / R}
+
+
 def two_step(hi, lo, cl, e20, j, entry, stop, t1, H):
     """Sortie en deux temps : moitié à la 1re résistance, stop remonté à l'entrée (frais couverts), le reste vendu
     à la 1re clôture sous l'EMA20. En R, frais compris. Un stop et un objectif sur la même bougie : stop d'abord."""
@@ -299,6 +315,9 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
                     tg, src = target(past, e, s["stop"], bar_min, how)
                     rr = r_result(hi, lo, cl, j, e, s["stop"], tg, H)
                     if rr: o[f"R {lab}"], o[f"obj {lab} atteint"], o[f"src {lab}"] = rr[0], rr[1], src
+                rs = [v for v, _ in resistances(past, e, bar_min) if v > e * 1.003]   # 1re résistance, sans minimum
+                d = exit_diag(hi, lo, cl, j, e, s["stop"], rs[0] if rs else None, H)
+                if d: o.update({"diag " + k: v for k, v in d.items()})
                 t1, _ = target(past, e, s["stop"], bar_min, "1re")
                 rr = two_step(hi, lo, cl, e20, j, e, s["stop"], t1, H)
                 if rr: o["R 2 temps"], o["obj 2 temps atteint"] = rr
@@ -315,6 +334,16 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
             if f"R {lab}" in x:
                 extra[f"R moyen {lab}"] = x[f"R {lab}"].mean()
                 extra[f"objectif {lab} atteint %"] = x[f"obj {lab} atteint"].astype(float).mean() * 100
+        if "diag ratio" in x:
+            y = x.dropna(subset=["diag ratio"])
+            extra["diag"] = {"n": len(y), "dist stop %": y["diag dist stop %"].median(), "dist R1 %": y["diag dist R1 %"].median(),
+                             "R1 en 48 h %": y["diag R1 en 48 h"].astype(float).mean() * 100,
+                             "R1 avant stop %": y["diag R1 avant stop"].astype(float).mean() * 100,
+                             "baisse d'abord %": y["diag baisse d'abord %"].median(), "hausse max %": y["diag hausse max %"].median()}
+            b = pd.cut(y["diag ratio"], [-np.inf, 1, 2, np.inf], labels=["< 1", "1 à 2", "≥ 2"])
+            extra["diag par ratio"] = y.groupby(b, observed=False).agg(
+                cas=("diag ratio", "size"), r1_avant_stop=("diag R1 avant stop", lambda v: v.astype(float).mean() * 100),
+                R_net=("diag R net tout à R1", "mean")).round(2)
         if "src FVG" in x: extra["objectif pris sur un FVG %"] = (x["src FVG"] == "FVG").mean() * 100
         return {**extra, "cas": len(x), "1R avant stop %": x["1R avant stop"].mean() * 100, "2R avant stop %": x["2R avant stop"].mean() * 100,
                 "stop touché %": x["stop touché"].mean() * 100, "moyenne à 24 h %": x["à 24 h %"].mean()}
