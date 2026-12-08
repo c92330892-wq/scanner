@@ -112,9 +112,16 @@ def ex_chart(r, tf, key):
         fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), annotation_text=lab, annotation_position="top left")
     t = r["date"].tz_convert(TZ)
     fig.add_trace(go.Scatter(x=[t], y=[r["entrée"]], mode="markers", marker=dict(symbol="triangle-up", size=13, color="#2b6cff")))
-    fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), xaxis_rangeslider_visible=False, showlegend=False,
-                      hovermode="x unified")
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
+    i = d.index.searchsorted(r["date"])                   # vue de départ : ~150 bougies autour du signal
+    x0, x1 = x[max(0, i - 120)], x[min(len(x) - 1, i + 60)]
+    sub = d.iloc[max(0, i - 120):i + 61]
+    fig.update_layout(height=380, margin=dict(l=0, r=0, t=10, b=0), xaxis_rangeslider_visible=False, showlegend=False,
+                      hovermode="x unified", xaxis_range=[x0, x1],
+                      yaxis_range=[sub.low.min() * 0.995, sub.high.max() * 1.005], dragmode="pan")
+    st.plotly_chart(fig, width="stretch", key=key,
+                    config={"displayModeBar": True, "displaylogo": False, "scrollZoom": True,
+                            "modeBarButtonsToRemove": ["select2d", "lasso2d", "toImage"]})
+    st.caption("Glisse pour te déplacer · boutons + / − pour zoomer · « maison » ou double-tap = tout l'historique chargé (≈ 500 bougies avant).")
 
 
 def pos_flat(pos):
