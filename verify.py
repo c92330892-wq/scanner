@@ -5,7 +5,7 @@ import pandas as pd
 import data
 import setups
 
-BARS_DAY = {"15m": 96, "1h": 24, "4h": 6}
+BARS_DAY = {"5m": 288, "15m": 96, "1h": 24, "4h": 6}
 COOLDOWN = 24          # une seule cassure retenue par compression (pas de nouveau signal pendant 24 bougies)
 
 
@@ -91,10 +91,10 @@ def conclusion(r):
     if not s or s["cas"] < 15:
         return "⚪ Trop peu de cassures pour conclure (moins de 15)."
     d1, d2 = s["1R avant stop %"] - b["1R avant stop %"], s["moyenne à 24 h %"] - b["moyenne à 24 h %"]
-    p = s["1R avant stop %"] / 100
-    marge = 1.96 * np.sqrt(p * (1 - p) / s["cas"]) * 100          # marge d'erreur à 95 % sur le taux du signal
-    if d1 >= max(8, marge) and d2 > 0:
+    # signaux souvent simultanés sur plusieurs cryptos (pas indépendants) : on double la marge statistique classique
+    seuil = max(10, 2 * marge(r))
+    if d1 >= seuil and d2 > 0:
         return f"🟢 Le signal fait mieux que le hasard : {s['1R avant stop %']:.0f} % atteignent 1R avant le stop, contre {b['1R avant stop %']:.0f} % au hasard."
-    if d1 <= -5 or d2 < -0.5:
+    if d1 <= -seuil and d2 < 0:
         return f"🔴 Le signal fait moins bien que le hasard ({s['1R avant stop %']:.0f} % contre {b['1R avant stop %']:.0f} % atteignent 1R avant le stop) : ne pas le suivre seul."
     return f"🟡 Pas de vraie différence avec le hasard ({s['1R avant stop %']:.0f} % contre {b['1R avant stop %']:.0f} % atteignent 1R avant le stop) : le signal seul ne donne pas d'avantage."

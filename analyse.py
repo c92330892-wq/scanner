@@ -7,7 +7,7 @@ import pandas as pd
 import data, news, positions, setups
 from lecture import fmt_price, news_pros_cons, positions_pros_cons
 
-TFS = {"M15": ("15m", 15), "H1": ("1h", 60), "H4": ("4h", 240)}
+TFS = {"M5": ("5m", 5), "M15": ("15m", 15), "H1": ("1h", 60), "H4": ("4h", 240)}
 
 
 def _load(sym, with_pos=True):
@@ -53,7 +53,7 @@ def analyse(sym, with_pos=True):
     rows, pros, cons = [], [], []
     for k, df in T.items():
         e = setups.ema_state(df, price, "souple")
-        bd = setups.divergences(df, hours={"M15": 6, "H1": 24, "H4": 72}[k], bar_min=TFS[k][1])
+        bd = setups.divergences(df, hours={"M5": 2, "M15": 6, "H1": 24, "H4": 72}[k], bar_min=TFS[k][1])
         bd = [d for d in bd if not d["invalidé"] and price > d["invalidation"]]
         br = setups.last_bear_div(df)
         rows.append({"unité": k, "tendance": setups.trend_label(df), "RSI": round(df.RSI.iat[-1]),

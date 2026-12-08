@@ -13,9 +13,9 @@ DETAIL_MAX = 10        # cryptos analysées en détail (positions + actualité)
 RR_MIN = 1.5
 LATE_PCT = 3.0
 HORIZON_H = 48
-TF_DAYS = {"15m": 3, "1h": 7, "4h": 30}
-TF_MIN = {"15m": 15, "1h": 60, "4h": 240}
-TFL = {"15m": "M15", "1h": "H1", "4h": "H4"}
+TF_DAYS = {"5m": 1, "15m": 3, "1h": 7, "4h": 30}
+TF_MIN = {"5m": 5, "15m": 15, "1h": 60, "4h": 240}
+TFL = {"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}
 
 
 def btc_context(m15):

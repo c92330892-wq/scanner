@@ -98,7 +98,7 @@ with tab1:
     with st.expander("⚙️ Réglages"):
         c1, c2, c3 = st.columns(3)
         top_n = c1.selectbox("Cryptos", [50, 100, 150, 250], index=2)
-        ema_tf = c2.selectbox("EMA en", ["15m", "1h", "4h"], index=1, format_func={"15m": "M15", "1h": "H1", "4h": "H4"}.get)
+        ema_tf = c2.selectbox("EMA en", ["5m", "15m", "1h", "4h"], index=2, format_func={"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}.get)
         preset = c3.selectbox("Exigence", ["souple", "normal", "strict"], index=1)
     if st.button("🔄 Analyser maintenant", type="primary", key="scan", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
@@ -137,7 +137,7 @@ with tab1:
                     news_flat(c.get("news"))
                     df = c["m15"] if c["prio"] == 1 else c["dfe"]
                     chart(df, [(p["entrée"], "entrée", "#2b6cff"), (p["stop"], "stop", "#dc2626"), (p["objectifs"][0], "objectif 1", "#16a34a")],
-                          title="M15" if c["prio"] == 1 else {"15m": "M15", "1h": "H1", "4h": "H4"}[S["ema_tf"]], key=f"ch_scan_{c['crypto']}")
+                          title="M15" if c["prio"] == 1 else {"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}[S["ema_tf"]], key=f"ch_scan_{c['crypto']}")
         if any(c["prio"] != 1 for c in S["detail"]):
             st.caption("La compression EMA n'est pas encore validée sur l'historique : elle demande un argument de plus pour passer 🟢.")
         with st.expander("Le reste du marché"):
@@ -184,7 +184,7 @@ with tab2:
             pos_flat(A["pos"])
             news_flat(A["news"], 10)
         with st.expander("📈 Graphique"):
-            k = st.radio("Unité", list(A["T"]), index=1 if "H1" in A["T"] else 0, horizontal=True)
+            k = st.radio("Unité", list(A["T"]), index=list(A["T"]).index("H1") if "H1" in A["T"] else 0, horizontal=True)
             chart(A["T"][k], [(v, "support", "#16a34a") for v in A["supports"][:2]] + [(v, "résistance", "#dc2626") for v in A["résistances"][:2]], key="ch_an")
 
 # ======================= SORTIE =======================
@@ -225,26 +225,26 @@ with tab3:
 # ======================= VÉRIFIER =======================
 with tab4:
     st.markdown("### 🧪 La compression EMA marche-t-elle ?")
-    st.caption("Rejoue toutes les cassures de compression des 30 derniers jours et compare à des entrées au hasard "
+    st.caption("Rejoue toutes les cassures de compression des 30 derniers jours (10 en M5) et compare à des entrées au hasard "
                "sur les mêmes cryptos, avec le même stop.")
     c1, c2, c3 = st.columns(3)
-    v_tf = c1.selectbox("Unité", ["15m", "1h", "4h"], index=1, format_func={"15m": "M15", "1h": "H1", "4h": "H4"}.get, key="v_tf")
+    v_tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=2, format_func={"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}.get, key="v_tf")
     v_n = c2.selectbox("Cryptos", [50, 100, 150], index=1, key="v_n")
     v_p = c3.selectbox("Exigence", ["souple", "normal", "strict"], index=1, key="v_p")
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_v = verify.backtest(v_n, v_tf, v_p, 30, lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_v = verify.backtest(v_n, v_tf, v_p, 10 if v_tf == "5m" else 30, lambda f, t: bar.progress(min(f, 1.0), t))
         except Exception as e:
             st.error(f"Échec : {e}")
         bar.empty()
     V = st.session_state.get("res_v")
     if V:
         s, b = V["signal"], V["hasard"]
-        lab = {"15m": "M15", "1h": "H1", "4h": "H4"}[V["tf"]]
+        lab = {"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}[V["tf"]]
         st.markdown(f"**{verify.conclusion(V)}**")
         if s:
-            kv([("Cassures", f"{s['cas']}", f"{lab} · {V['preset']} · 30 j"),
+            kv([("Cassures", f"{s['cas']}", f"{lab} · {V['preset']} · {V['days']} j"),
                 ("1R avant stop", f"{s['1R avant stop %']:.0f} %", f"hasard {b['1R avant stop %']:.0f} % · ±{verify.marge(V):.0f}"),
                 ("Moyenne à 24 h", f"{s['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
             with st.expander("Détails"):
