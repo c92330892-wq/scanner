@@ -7,8 +7,10 @@ import pandas as pd
 import setups
 
 P = dict(PIV_L=5, PIV_R=3, RSI_PIV=3, MIN_GAP=6, MAX_GAP=64,
-         SAME_LEVEL_ATR=1.0,     # « la rouge stagne » : 2e creux du prix à moins d'1 ATR du 1er (au-dessus ou en dessous)…
-         SAME_LEVEL_PCT=0.3,     # …et au moins 0,3 % de tolérance
+         SAME_LEVEL_ATR=1.0,     # ligne rouge : le 2e creux du prix peut être un peu plus haut que le 1er (1 ATR, au moins 0,3 %)…
+         SAME_LEVEL_PCT=0.3,
+         LOWER_ATR=2.5,          # …ou plus bas : le prix peut continuer un peu à baisser (2,5 ATR, au moins 1,5 %),
+         LOWER_PCT=1.5,          #    c'est la divergence du RSI qui compte
          BREAK_AFTER=6,          # la droite orange peut casser jusqu'à 6 bougies après la confirmation du 2e creux
          RSI_GAP=3,              # « la verte » : 2e creux du RSI au moins 3 points plus haut
          RSI_LOW_MAX=40,         # 1er creux du RSI en zone basse
@@ -37,7 +39,7 @@ def detect(df):
         # 1 bis. au 2e creux : EMA toujours rangées et prix sous les quatre EMA (sous l'EMA20, la plus basse)
         if not (E[200][b] > E[100][b] > E[50][b] > E[20][b] and cl[b] < E[20][b]): continue
         # 2. ligne rouge : le prix stagne (2e creux au même niveau que le 1er)
-        if abs(lo[b] - lo[a]) > max(P["SAME_LEVEL_ATR"] * A[b], P["SAME_LEVEL_PCT"] / 100 * lo[a]): continue
+        if not level_ok(lo[a], lo[b], A[b]): continue
         # 3. ligne verte : creux du RSI montants, le 1er en zone basse
         if not (r[a] <= P["RSI_LOW_MAX"] and r[b] >= r[a] + P["RSI_GAP"]): continue
         # 4. ligne orange : droite baissière du RSI (deux sommets descendants, jamais dépassée entre les deux
@@ -66,6 +68,13 @@ def detect(df):
                         rsi=f"{r[a]:.0f} → {r[b]:.0f}", h1=h1, slope=slope, brk=brk))
         last = conf
     return out
+
+
+def level_ok(la, lb, atr):
+    """2e creux du prix : au même niveau que le 1er, un peu au-dessus, ou un peu plus bas (divergence classique)."""
+    up = max(P["SAME_LEVEL_ATR"] * atr, P["SAME_LEVEL_PCT"] / 100 * la)
+    down = max(P["LOWER_ATR"] * atr, P["LOWER_PCT"] / 100 * la)
+    return la - down <= lb <= la + up
 
 
 def orange_break(r, rph, a, b, conf, n):
@@ -111,9 +120,9 @@ def watch(df, price, recent=4):
     if not (E[200][a] > E[100][a] > E[50][a] > E[20][a]) or r[a] > P["RSI_LOW_MAX"]: return None
     if not (E[200][-1] > E[100][-1] > E[50][-1] > E[20][-1] and df.close.iat[-1] < E[20][-1]): return None   # prix sous les 4 EMA
     k = n - recent + int(np.argmin(lo[-recent:]))              # creux en cours
-    tol = max(P["SAME_LEVEL_ATR"] * A[-1], P["SAME_LEVEL_PCT"] / 100 * lo[a])
-    if abs(lo[k] - lo[a]) > tol or lo[a:k].min() < lo[a] - tol: return None
-    if r[k] < r[a] + P["RSI_GAP"] or price < lo[a] - tol: return None
+    down = max(P["LOWER_ATR"] * A[-1], P["LOWER_PCT"] / 100 * lo[a])
+    if not level_ok(lo[a], lo[k], A[-1]) or lo[a:k].min() < lo[a] - down: return None
+    if r[k] < r[a] + P["RSI_GAP"] or price < lo[a] - down: return None
     support = min(lo[a], lo[k])
     return dict(support=support, stop=support - P["STOP_ATR"] * A[-1], rsi=f"{r[a]:.0f} → {r[k]:.0f}")
 
