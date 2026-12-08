@@ -170,6 +170,15 @@ def action_line(c):
     return f"👉 **{verb} au marché**, stop {fp(p['stop'])}, vendre la moitié à {fp(p['objectifs'][0])}."
 
 
+MY_DEFAULT = "NEAR, UNI, BCH, QNT, SOL, TAO, PLUME, ARB, AERO, ZEC"
+with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_state.get('my_list', MY_DEFAULT)))})"):
+    st.text_input("Sépare par des virgules", value=MY_DEFAULT, key="my_list",
+                  help="Utilisée quand tu choisis « ma liste » dans Cryptos (scanner et vérifications).")
+    MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
+    st.caption(" · ".join(MY))
+MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
+ML = "ma liste"
+
 tab1, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
 
 # ======================= SCANNER =======================
@@ -193,10 +202,13 @@ with tab1:
     with st.expander("⚙️ Réglages"):
         c1, c2 = st.columns(2)
         tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="m_tf")
-        top_n = c2.selectbox("Cryptos", [50, 100, 150, 250], index=2, key="m_n")
+        top_n = c2.selectbox("Cryptos", [50, 100, 150, 250, ML], index=2, key="m_n")
         ret = st.session_state.get("retenues", {}).get(f"{m_setup}|{tf}") or monsetup.load_list(m_setup, tf)
         only = None
-        if ret:
+        if top_n == ML:
+            only, top_n = MY, 100
+            st.caption(f"Scan de ta liste : {', '.join(MY)}")
+        elif ret:
             if st.checkbox(f"Seulement les cryptos retenues ({len(ret)})", value=True, key="m_only"): only = ret
         else:
             st.caption("Pas encore de liste de cryptos retenues pour ce setup et cette unité (onglet 🧪 Vérifier).")
@@ -250,7 +262,7 @@ with tab1:
             st.caption(f"{len(S['erreurs'])} crypto(s) ignorée(s) (données incomplètes).")
     elif S and "hits" in S:
         lab = TFN[S['tf']]
-        st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos{' retenues' if only else ''} en {lab} · {S['durée']:.0f} s</p>",
+        st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos{' (liste choisie)' if only else ''} en {lab} · {S['durée']:.0f} s</p>",
                     unsafe_allow_html=True)
         if S.get("écartés"):
             st.caption(f"{S['écartés']} signal(aux) écarté(s) par le filtre « {S['filtre']} ».")
@@ -400,7 +412,9 @@ with tab4:
                "sur les mêmes cryptos, avec le même stop.")
     c1, c2 = st.columns(2)
     v_tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="v_tf")
-    v_n = c2.selectbox("Cryptos", [50, 100, 150], index=1, key="v_n")
+    v_sel = c2.selectbox("Cryptos", [50, 100, 150, ML], index=1, key="v_n")
+    v_n, v_only = (100, MY) if v_sel == ML else (v_sel, None)
+    if v_only: st.caption(f"Tests sur ta liste seulement ({len(MY)} cryptos) : moins de signaux, donc des chiffres moins sûrs.")
     with st.container(border=True):
         st.markdown("**🎯 Les cryptos qui respectent le schéma**")
         st.caption("Choisit les cryptos où « EMA serrées + croisement » a gagné (au moins 5 signaux, résultat moyen positif, "
@@ -411,7 +425,7 @@ with tab4:
         if st.button("🎯 Trouver les cryptos qui marchent", key="sel_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
-                st.session_state.res_sel = monsetup.select_coins(v_n, v_tf, sel_setup, lambda f, t: bar.progress(min(f, 1.0), t))
+                st.session_state.res_sel = monsetup.select_coins(v_n, v_tf, sel_setup, lambda f, t: bar.progress(min(f, 1.0), t), only=v_only)
             except Exception as e:
                 st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
             bar.empty()
@@ -470,7 +484,7 @@ with tab4:
         if st.button(f"🔬 Chercher ce qui fait gagner ({TFN[f_tf]})", key="f_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
-                st.session_state.res_f = features.collect(v_n, f_tf, {"5m": 20, "15m": 60}[f_tf], lambda f, t: bar.progress(min(f, 1.0), t))
+                st.session_state.res_f = features.collect(v_n, f_tf, {"5m": 20, "15m": 60}[f_tf], lambda f, t: bar.progress(min(f, 1.0), t), only=v_only)
             except Exception as e:
                 st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
             bar.empty()
@@ -506,7 +520,7 @@ with tab4:
         if st.button(f"🧭 Tester les zones (déclencheur {TFN[z_tf]})", key="z_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
-                st.session_state.res_z = zones.backtest(v_n, z_tf, {"5m": 20, "15m": 60}[z_tf], lambda f, t: bar.progress(min(f, 1.0), t))
+                st.session_state.res_z = zones.backtest(v_n, z_tf, {"5m": 20, "15m": 60}[z_tf], lambda f, t: bar.progress(min(f, 1.0), t), only=v_only)
             except Exception as e:
                 st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
             bar.empty()
@@ -545,7 +559,7 @@ with tab4:
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_v = monsetup.backtest(v_n, v_tf, {"5m": 20, "15m": 30, "1h": 60, "4h": 180}[v_tf], lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_v = monsetup.backtest(v_n, v_tf, {"5m": 20, "15m": 30, "1h": 60, "4h": 180}[v_tf], lambda f, t: bar.progress(min(f, 1.0), t), only=v_only)
         except Exception as e:
             st.error(f"Échec : {type(e).__name__} : {e}")
             st.exception(e)
@@ -592,6 +606,11 @@ with tab4:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
                         ("Stop touché", f"{sg['stop touché %']:.0f} %", f"hasard {b['stop touché %']:.0f} %"),
                         ("Moyenne à 24 h", f"{sg['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
+        if len(V["cas"]) and "setup" in V["cas"]:
+            pc = monsetup.per_coin(V["cas"])
+            if len(pc):
+                st.markdown("**Par crypto** (setup EMA serrées + croisement, sortie en 2 temps, frais compris) :")
+                st.dataframe(pc, width="stretch")
         st.markdown("**📋 Tout le résultat en texte** : appuie sur l'icône de copie en haut à droite du cadre, puis colle-le-moi.")
         st.code(monsetup.summary_text(V), language=None)
         with st.expander("Détails"):

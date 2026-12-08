@@ -29,15 +29,15 @@ FEATS = {
 }
 
 
-def collect(top_n=100, tf="5m", days=20, progress=None):
+def collect(top_n=100, tf="5m", days=20, progress=None, only=None):
     import data
     say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd; h4 = 240 // bar_min
     say(0.02, "Liste des cryptos…")
-    U = data.universe(top_n)
+    U, _src = data.universe_for(top_n, only)
     syms = U.crypto.tolist()
     if "BTC" not in syms: syms.append("BTC")
-    D = data.many_candles(syms, tf, days * bpd + 300 + H, U.source.iat[0],
+    D = data.many_candles(syms, tf, days * bpd + 300 + H, _src,
                           progress=lambda i, k: say(0.05 + 0.85 * i / k, f"Historique {i}/{k}"))
     say(0.92, "Mesure des signaux…")
     btc = D.get("BTC", (None,))[0]

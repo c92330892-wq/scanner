@@ -107,13 +107,13 @@ def walk(df, lg, bar_min, H):
 
 
 # ---------------- vérification ----------------
-def backtest(top_n=100, tf="5m", days=20, progress=None):
+def backtest(top_n=100, tf="5m", days=20, progress=None, only=None):
     import data
     say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min
     say(0.02, "Liste des cryptos…")
-    U = data.universe(top_n)
-    D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 400, U.source.iat[0],
+    U, _src = data.universe_for(top_n, only)
+    D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 400, _src,
                           progress=lambda i, k: say(0.05 + 0.85 * i / k, f"Historique {i}/{k}"))
     say(0.92, "Rejeu des zones…")
     rows = []
@@ -174,8 +174,7 @@ def scan(top_n=150, tf="5m", progress=None, only=None):
     t0 = time.time(); say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]
     say(0.02, "Liste des cryptos…")
-    U = data.universe(max(top_n, 250) if only else top_n); src0 = U.source.iat[0]
-    if only: U = U[U.crypto.isin(only)]
+    U, src0 = data.universe_for(top_n, only)
     syms = U.crypto.tolist()
     nb = {"5m": 2500, "15m": 1000}.get(tf, 1000)     # au moins 8 jours : une zone H4 vit jusqu'à 7 jours
     D = data.many_candles(syms, tf, nb, src0, progress=lambda i, k: say(0.05 + 0.5 * i / k, f"Bougies {tf} : {i}/{k}"))

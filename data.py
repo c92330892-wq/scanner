@@ -93,6 +93,29 @@ def universe(n=150):
 
 
 # ---------- bougies ----------
+ALIAS = {"ZCASH": "ZEC", "POLYGON": "POL", "MATIC": "POL", "BITCOIN": "BTC", "ETHEREUM": "ETH", "SOLANA": "SOL"}
+
+
+def parse_list(txt):
+    """« near, UNI bch » -> ['NEAR', 'UNI', 'BCH'] (noms courants convertis : ZCASH -> ZEC…)."""
+    out = []
+    for w in re.split(r"[\s,;/]+", txt.upper()):
+        w = w.replace("USDT", "").strip()
+        if w: out.append(ALIAS.get(w, w))
+    return list(dict.fromkeys(out))
+
+
+def universe_for(top_n=100, only=None):
+    """Top n cryptos, ou seulement celles de `only` (même si elles ne sont pas dans le top). Renvoie (U, source)."""
+    if not only:
+        U = universe(top_n); return U, U.source.iat[0]
+    U = universe(300); src = U.source.iat[0]
+    have = U[U.crypto.isin(only)]
+    miss = [c for c in only if c not in set(have.crypto)]
+    extra = pd.DataFrame({"crypto": miss, "source": src}) if miss else None
+    return (pd.concat([have, extra], ignore_index=True) if extra is not None else have), src
+
+
 def _frame(rows, cols):
     df = pd.DataFrame(rows, columns=cols)
     df.index = pd.to_datetime(pd.to_numeric(df.pop("t")), unit="ms", utc=True)

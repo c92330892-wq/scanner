@@ -251,9 +251,7 @@ def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None, trend
     t0 = time.time(); say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]
     say(0.02, "Liste des cryptos…")
-    U = data.universe(max(top_n, 250) if only else top_n)
-    src0 = U.source.iat[0]
-    if only: U = U[U.crypto.isin(only)]
+    U, src0 = data.universe_for(top_n, only)
     D = data.many_candles(U.crypto.tolist(), tf, 1000, src0,
                           progress=lambda i, k: say(0.05 + 0.75 * i / k, f"Bougies : {i}/{k}"))
     say(0.82, "Recherche du setup…")
@@ -473,14 +471,14 @@ def trend_now(sym, source="binance"):
 
 
 # ---------------- vérification sur l'historique ----------------
-def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
+def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7, only=None):
     import data
     from verify import outcome
     say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd               # suivi 48 h
     say(0.02, "Liste des cryptos…")
-    U = data.universe(top_n)
-    D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, U.source.iat[0],
+    U, _src = data.universe_for(top_n, only)
+    D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, _src,
                           progress=lambda i, k: say(0.05 + 0.8 * i / k, f"Historique {i}/{k}"))
     say(0.86, "Tendance 4h et daily…")
     syms = list(D)
@@ -637,7 +635,7 @@ def _select(x):
     return out
 
 
-def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
+def select_coins(top_n=100, tf="1h", setup="croisement", progress=None, only=None):
     """Choisit les cryptos où le schéma a marché sur la 1re période, puis regarde si elles font encore mieux
     que les autres sur la période suivante (jamais vue au moment du choix). Refait le tout pour chaque filtre de
     tendance (on ne garde alors que les signaux pris quand le filtre était haussier)."""
@@ -645,7 +643,7 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
     say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd; days = SEL_DAYS[tf]
     say(0.02, "Liste des cryptos…")
-    U = data.universe(top_n); src0 = U.source.iat[0]
+    U, src0 = data.universe_for(top_n, only)
     D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, src0,
                           progress=lambda i, k: say(0.05 + 0.75 * i / k, f"Historique {i}/{k}"))
     say(0.82, "Tendance 4h et daily…")
@@ -802,6 +800,15 @@ def load_list(setup, tf):
     except Exception: return None
 
 
+def per_coin(cas, setup="croisement"):
+    """Résultat par crypto pour un setup : nombre de trades, % qui atteignent 1R avant le stop, R moyen en 2 temps."""
+    x = cas[cas.setup == setup] if "setup" in cas else cas
+    if not len(x) or "R 2 temps" not in x: return pd.DataFrame()
+    g = x.groupby("crypto").agg(trades=("R 2 temps", "size"), gagnés_1R=("1R avant stop", lambda v: round(v.mean() * 100)),
+                                R_moyen=("R 2 temps", "mean"), R_total=("R 2 temps", "sum"))
+    return g.round(2).sort_values("R_total", ascending=False).rename(columns={"gagnés_1R": "1R avant stop %", "R_moyen": "R moyen", "R_total": "R total"})
+
+
 def summary_text(V):
     """Tous les résultats de la vérification en quelques lignes de texte, à copier-coller."""
     f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and np.isnan(v)) else format(v, fmt)
@@ -822,6 +829,10 @@ def summary_text(V):
         for t in subs:
             s2, h2 = V.get(f"{k} · {t}") or {}, V.get(f"hasard {k} · {t}") or b
             if s2: out.append(f"  {t} : {s2['cas']} cas · 1R {f(s2['1R avant stop %'], '.0f')}% (hasard {f(h2.get('1R avant stop %'), '.0f')}%) · R {f(s2.get(rk), '+.2f')}")
+    if len(V.get("cas", [])) and "setup" in V["cas"]:
+        pc = per_coin(V["cas"])
+        if len(pc):
+            out.append("\nPar crypto (croisement, 2 temps) : " + " · ".join(f"{c} {r['R moyen']:+.2f}R/{int(r['trades'])}" for c, r in pc.iterrows()))
     return "\n".join(out)
 
 
