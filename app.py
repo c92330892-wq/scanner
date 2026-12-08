@@ -371,6 +371,11 @@ with tab4:
                         st.success(f"Le scanner {TFN[R['tf']]} (setup {R['setup']}) ne regardera que ces {len(L)} cryptos.")
             else:
                 st.markdown("Aucune crypto ne remplit les conditions.")
+            A_, B_ = R["contrôle_retenues"], R["contrôle_autres"]
+            st.code(f"Sélection {R['setup']} {R['tf']} · {R['days']} j · {R['n']} cryptos\n{R['verdict']}\n"
+                    f"Contrôle : choisies {A_['R']:+.2f} R ({A_['cryptos']} cryptos, {A_['cas']} trades, {A_['gagnants']:.0f} % gagnants) · "
+                    f"autres {B_['R']:+.2f} R ({B_['cryptos']} cryptos, {B_['cas']} trades, {B_['gagnants']:.0f} % gagnants)\n"
+                    "Liste : " + ", ".join(f"{r['crypto']} {r['R']:+.1f}R/{r['signaux']}" for r in R.get("liste", [])), language=None)
         elif R:
             st.markdown("Aucun signal trouvé sur l'historique.")
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
