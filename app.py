@@ -105,7 +105,8 @@ with tab1:
         try:
             st.session_state.res_scan = scanner.scan(top_n, ema_tf, preset, lambda f, t: bar.progress(min(f, 1.0), t))
         except Exception as e:
-            st.error(f"Échec du scan : {e}")
+            st.error(f"Échec du scan : {type(e).__name__} : {e}")
+            st.exception(e)
         bar.empty()
     S = st.session_state.get("res_scan")
     if S:
@@ -138,6 +139,8 @@ with tab1:
                     df = c["m15"] if c["prio"] == 1 else c["dfe"]
                     chart(df, [(p["entrée"], "entrée", "#2b6cff"), (p["stop"], "stop", "#dc2626"), (p["objectifs"][0], "objectif 1", "#16a34a")],
                           title="M15" if c["prio"] == 1 else {"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}[S["ema_tf"]], key=f"ch_scan_{c['crypto']}")
+        if S.get("erreurs"):
+            st.caption(f"⚠️ {len(S['erreurs'])} crypto(s) ignorée(s) car leurs données posaient problème : " + " · ".join(S["erreurs"][:3]))
         if any(c["prio"] != 1 for c in S["detail"]):
             st.caption("La compression EMA n'est pas encore validée sur l'historique : elle demande un argument de plus pour passer 🟢.")
         with st.expander("Le reste du marché"):
@@ -236,7 +239,8 @@ with tab4:
         try:
             st.session_state.res_v = verify.backtest(v_n, v_tf, v_p, 10 if v_tf == "5m" else 30, lambda f, t: bar.progress(min(f, 1.0), t))
         except Exception as e:
-            st.error(f"Échec : {e}")
+            st.error(f"Échec : {type(e).__name__} : {e}")
+            st.exception(e)
         bar.empty()
     V = st.session_state.get("res_v")
     if V:

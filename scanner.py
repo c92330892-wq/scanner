@@ -72,31 +72,36 @@ def scan(top_n=150, ema_tf="1h", preset="normal", progress=None):
 
     say(0.72, "Recherche des setups…")
     cands, near, div_other, invalid = [], [], [], []
+    errors = []
     for s in syms:
         if s not in M15: continue
-        m15, price = M15[s]
-        m15e = setups.enrich(m15)
-        ds = [d for d in setups.divergences(m15e, DIV_HOURS)]
-        d_ok = [d for d in ds if not d["invalidé"] and price > d["invalidation"]]
-        d_bad = [d for d in ds if d not in d_ok]
-        e, dfe = None, None
-        if s in TFD:
-            dfe = setups.enrich(TFD[s][0]) if ema_tf != "15m" else m15e
-            e = setups.ema_state(dfe, price, preset)
-        cross = setups.ema_cross_up(m15e)
-        div = d_ok[-1] if d_ok else None
-        base = {"crypto": s, "prix": price, "m15": m15e, "dfe": dfe, "ema": e, "div": div, "cross": cross}
-        if d_bad and not d_ok:
-            invalid.append({"crypto": s, "entrée": d_bad[-1]["entrée"], "invalidation": d_bad[-1]["invalidation"], "prix": price})
-        if e and e["statut"] == "break":
-            cands.append(dict(base, setup="🚀 Cassure de compression EMA", prio=0))
-        elif div and div["retenu"]:
-            cands.append(dict(base, setup="🔀 Divergence RSI M15", prio=1))
-        elif e and e["statut"] == "comp":
-            cands.append(dict(base, setup="🟢 Compression EMA", prio=2))
-        else:
-            if e and e["statut"] == "near": near.append({"crypto": s, "prix": price, "écart %": e["écart %"], "score": e["score"]})
-            if div and not div["retenu"]: div_other.append({"crypto": s, "baisse préalable %": div["baisse préalable %"], "prix": price})
+        try:
+            m15, price = M15[s]
+            m15e = setups.enrich(m15)
+            ds = [d for d in setups.divergences(m15e, DIV_HOURS)]
+            d_ok = [d for d in ds if not d["invalidé"] and price > d["invalidation"]]
+            d_bad = [d for d in ds if d not in d_ok]
+            e, dfe = None, None
+            if s in TFD:
+                dfe = setups.enrich(TFD[s][0]) if ema_tf != "15m" else m15e
+                e = setups.ema_state(dfe, price, preset)
+            cross = setups.ema_cross_up(m15e)
+            div = d_ok[-1] if d_ok else None
+            base = {"crypto": s, "prix": price, "m15": m15e, "dfe": dfe, "ema": e, "div": div, "cross": cross}
+            if d_bad and not d_ok:
+                invalid.append({"crypto": s, "entrée": d_bad[-1]["entrée"], "invalidation": d_bad[-1]["invalidation"], "prix": price})
+            if e and e["statut"] == "break":
+                cands.append(dict(base, setup="🚀 Cassure de compression EMA", prio=0))
+            elif div and div["retenu"]:
+                cands.append(dict(base, setup="🔀 Divergence RSI M15", prio=1))
+            elif e and e["statut"] == "comp":
+                cands.append(dict(base, setup="🟢 Compression EMA", prio=2))
+            else:
+                if e and e["statut"] == "near": near.append({"crypto": s, "prix": price, "écart %": e["écart %"], "score": e["score"]})
+                if div and not div["retenu"]: div_other.append({"crypto": s, "baisse préalable %": div["baisse préalable %"], "prix": price})
+        except Exception as ex:          # une crypto aux données bizarres ne doit pas faire échouer tout le scan
+            errors.append(f"{s} : {type(ex).__name__} {ex}")
+
     cands.sort(key=lambda c: (c["prio"], c["ema"]["score"] if c["ema"] else 0))
     detail = cands[:DETAIL_MAX]
 
@@ -114,14 +119,19 @@ def scan(top_n=150, ema_tf="1h", preset="normal", progress=None):
         detail = list(pool.map(enrich_one, detail))
 
     say(0.95, "Verdicts…")
+    ok = []
     for c in detail:
-        read(c, btc24, btc4, ema_tf)
+        try:
+            ok.append(read(c, btc24, btc4, ema_tf))
+        except Exception as ex:
+            errors.append(f"{c['crypto']} : {type(ex).__name__} {ex}")
+    detail = ok
     order = {"🟢": 0, "🟡": 1, "🔴": 2}
     detail.sort(key=lambda c: (order[c["verdict"][0]], c["prio"]))
     say(1.0, "Terminé")
     return {"detail": detail, "autres": cands[DETAIL_MAX:], "near": sorted(near, key=lambda x: x["score"]),
             "div_other": div_other, "invalid": invalid, "btc24": btc24, "btc4": btc4, "n": len(M15), "src": src,
-            "ema_tf": ema_tf, "preset": preset, "durée": time.time() - t0, "heure": pd.Timestamp.now(tz="Europe/Paris")}
+            "ema_tf": ema_tf, "preset": preset, "erreurs": errors, "durée": time.time() - t0, "heure": pd.Timestamp.now(tz="Europe/Paris")}
 
 
 def read(c, btc24, btc4, ema_tf):

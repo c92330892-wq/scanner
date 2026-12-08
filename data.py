@@ -45,13 +45,20 @@ def excluded(sym):
 
 def get_json(url, params=None, timeout=TIMEOUT):
     """GET qui ne lève jamais : renvoie (json ou None, message d'état)."""
-    try:
-        r = SESSION.get(url, params=params, timeout=timeout)
-        if r.status_code != 200:
-            return None, f"HTTP {r.status_code}"
-        return r.json(), "ok"
-    except Exception as e:  # réseau, JSON invalide…
-        return None, type(e).__name__
+    for attempt in range(3):
+        try:
+            r = SESSION.get(url, params=params, timeout=timeout)
+            if r.status_code in (418, 429) and attempt < 2:      # trop de requêtes : on patiente puis on réessaie
+                time.sleep(min(float(r.headers.get("Retry-After", 2) or 2), 10) if hasattr(r, "headers") else 2)
+                continue
+            if r.status_code != 200:
+                return None, f"HTTP {r.status_code}"
+            return r.json(), "ok"
+        except Exception as e:  # réseau, JSON invalide…
+            if attempt < 2 and type(e).__name__ in ("ConnectionError", "ReadTimeout", "ChunkedEncodingError"):
+                time.sleep(1); continue
+            return None, type(e).__name__
+    return None, "trop de requêtes"
 
 
 # ---------- univers ----------
