@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, scanner, verify
+import data, setups, lecture, positions, news, scanner, verify, monsetup
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, scanner, verify, an):
+for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -99,65 +99,45 @@ tab1, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie",
 
 # ======================= SCANNER =======================
 with tab1:
-    st.markdown("### 🔎 Scanner combiné")
-    st.caption("Compression EMA + divergence RSI, vérifiées par les positions et l'actualité. Pas un conseil financier.")
+    st.markdown("### 🔎 Ton setup")
+    st.caption("EMA 200 > 100 > 50 > 20 · le prix stagne sur un support (rouge) · creux du RSI montants (vert) · "
+               "cassure de la droite baissière du RSI (orange) → entrée au 2e creux. Pas un conseil financier.")
     with st.expander("⚙️ Réglages"):
-        c1, c2, c3 = st.columns(3)
-        top_n = c1.selectbox("Cryptos", [50, 100, 150, 250], index=2)
-        ema_tf = c2.selectbox("EMA en", ["5m", "15m", "1h", "4h"], index=2, format_func={"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}.get)
-        preset = c3.selectbox("Exigence", ["souple", "normal", "strict"], index=1)
+        c1, c2 = st.columns(2)
+        tf = c1.selectbox("Unité", ["5m", "15m"], index=0, format_func={'5m': 'M5', '15m': 'M15'}.get, key="m_tf")
+        top_n = c2.selectbox("Cryptos", [50, 100, 150, 250], index=2, key="m_n")
     if st.button("🔄 Analyser maintenant", type="primary", key="scan", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_scan = scanner.scan(top_n, ema_tf, preset, lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t))
         except Exception as e:
             st.error(f"Échec du scan : {type(e).__name__} : {e}")
             st.exception(e)
         bar.empty()
     S = st.session_state.get("res_scan")
-    if S:
-        st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos · {S['durée']:.0f} s · "
-                    f"BTC {S['btc24']:+.1f} % sur 24 h</p>", unsafe_allow_html=True)
-        if not S["detail"]:
-            st.info("Aucun setup en ce moment. C'est une réponse : pas de trade.")
-        else:
-            st.markdown("**En bref**")
-            st.markdown("<br>".join(f"{c['verdict'][0]} **{c['crypto']}** · {c['setup'][2:]}" for c in S["detail"]), unsafe_allow_html=True)
-        for c in S["detail"]:
-            p = c["plan"]
+    if S and "hits" in S:
+        lab = {'5m': 'M5', '15m': 'M15'}[S['tf']]
+        st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos en {lab} · {S['durée']:.0f} s</p>",
+                    unsafe_allow_html=True)
+        if not S["hits"]:
+            st.info("Aucune crypto ne montre ton setup en ce moment. **Pas de trade.**")
+        for h in S["hits"]:
+            e, stop, tg = h["entrée"], h["stop"], h["objectif"]
             with st.container(border=True):
-                st.markdown(f"#### {tv(c['crypto'])} · {c['verdict']}")
-                st.caption(f"{c['setup']} · prix {fp(c['prix'])}")
-                kv([("Entrée", fp(p["entrée"]), ""), ("Stop", fp(p["stop"]), f"{p['risque %']:.1f} %"),
-                    ("Objectif 1", fp(p["objectifs"][0]), f"{p['gain 1 %']:+.1f} %")])
-                st.markdown(action_line(c))
-                why(c["pros"], c["cons"])
-                with st.expander("Détails"):
-                    extra = [f"gain/risque {p['gain/risque']:.1f}"]
-                    if len(p["objectifs"]) > 1: extra.append(f"objectif 2 {fp(p['objectifs'][1])}")
-                    if p.get("proba objectif 1") is not None and np.isfinite(p["proba objectif 1"]):
-                        extra.append(f"objectif 1 avant le stop : {p['proba objectif 1']:.0f} % (24 h)")
-                    if p.get("sortie au temps") is not None: extra.append(f"sortie au temps le {p['sortie au temps'].tz_convert(TZ):%d/%m à %H:%M}")
-                    st.markdown(" · ".join(extra))
-                    pros_cons(c["pros"], c["cons"])
-                    pos_flat(c["pos"])
-                    news_flat(c.get("news"))
-                    df = c["m15"] if c["prio"] == 1 else c["dfe"]
-                    chart(df, [(p["entrée"], "entrée", "#2b6cff"), (p["stop"], "stop", "#dc2626"), (p["objectifs"][0], "objectif 1", "#16a34a")],
-                          title="M15" if c["prio"] == 1 else {"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}[S["ema_tf"]], key=f"ch_scan_{c['crypto']}")
+                titre = "🟢 Entrer" if h["type"] == "2e creux" else "🟢 Entrer · entrée tardive"
+                st.markdown(f"#### {tv(h['crypto'])} · {titre}")
+                quand = "à l'instant" if h["age"] == 0 else f"il y a {h['age']} bougie{'s' if h['age'] > 1 else ''} {lab}"
+                st.caption(("2e creux confirmé " if h["type"] == "2e creux" else "EMA20 passée au-dessus des EMA 50, 100 et 200 ")
+                           + f"{quand} à {fp(h['signal'])} · RSI {h['rsi']}")
+                kv([("Entrée", fp(e), ""), ("Stop", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
+                    ("Objectif", fp(tg), f"{(tg / e - 1) * 100:+.1f} %")])
+                st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} (sous la ligne rouge), vendre la moitié à {fp(tg)}.")
+                for a in h["alertes"][:3]: st.markdown(f"⚠️ {a}")
+                with st.expander("📈 Graphique"):
+                    chart(h["df"], [(h["support"], "ligne rouge", "#dc2626"), (e, "entrée", "#2b6cff"), (stop, "stop", "#991b1b"),
+                                    (tg, "objectif", "#16a34a")], n=150, title=lab, key=f"ch_scan_{h['crypto']}")
         if S.get("erreurs"):
-            st.caption(f"⚠️ {len(S['erreurs'])} crypto(s) ignorée(s) car leurs données posaient problème : " + " · ".join(S["erreurs"][:3]))
-        if any(c["prio"] != 1 for c in S["detail"]):
-            st.caption("La compression EMA n'est pas encore validée sur l'historique : elle demande un argument de plus pour passer 🟢.")
-        with st.expander("Le reste du marché"):
-            if S["autres"]:
-                st.markdown("**Autres setups** : " + ", ".join(f"{c['crypto']} ({c['setup'][2:]})" for c in S["autres"]))
-            if S["near"]:
-                st.markdown("**🟡 Compression presque formée** : " + ", ".join(x["crypto"] for x in S["near"][:15]))
-            if S["invalid"]:
-                st.markdown("**❌ Divergences déjà invalidées** : " + ", ".join(f"{x['crypto']} (sous {fp(x['invalidation'])})" for x in S["invalid"][:15]))
-            if S["div_other"]:
-                st.markdown("**⚪ Divergences écartées** (chute < 15 %) : " + ", ".join(x["crypto"] for x in S["div_other"][:25]))
+            st.caption(f"{len(S['erreurs'])} crypto(s) ignorée(s) (données incomplètes).")
 
 # ======================= ANALYSE =======================
 with tab2:
@@ -233,37 +213,36 @@ with tab3:
 
 # ======================= VÉRIFIER =======================
 with tab4:
-    st.markdown("### 🧪 La compression EMA marche-t-elle ?")
-    st.caption("Rejoue toutes les cassures de compression des 30 derniers jours (10 en M5) et compare à des entrées au hasard "
+    st.markdown("### 🧪 Ton setup marche-t-il ?")
+    st.caption("Rejoue ton setup sur l'historique (10 jours en M5, 30 jours en M15) et le compare à des entrées au hasard "
                "sur les mêmes cryptos, avec le même stop.")
-    c1, c2, c3 = st.columns(3)
-    v_tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=2, format_func={"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}.get, key="v_tf")
+    c1, c2 = st.columns(2)
+    v_tf = c1.selectbox("Unité", ["5m", "15m"], index=0, format_func={"5m": "M5", "15m": "M15"}.get, key="v_tf")
     v_n = c2.selectbox("Cryptos", [50, 100, 150], index=1, key="v_n")
-    v_p = c3.selectbox("Exigence", ["souple", "normal", "strict"], index=1, key="v_p")
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_v = verify.backtest(v_n, v_tf, v_p, 10 if v_tf == "5m" else 30, lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_v = monsetup.backtest(v_n, v_tf, 10 if v_tf == "5m" else 30, lambda f, t: bar.progress(min(f, 1.0), t))
         except Exception as e:
             st.error(f"Échec : {type(e).__name__} : {e}")
             st.exception(e)
         bar.empty()
     V = st.session_state.get("res_v")
-    if V:
-        s, b = V["signal"], V["hasard"]
-        lab = {"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}[V["tf"]]
-        st.markdown(f"**{verify.conclusion(V)}**")
-        if s:
-            kv([("Cassures", f"{s['cas']}", f"{lab} · {V['preset']} · {V['days']} j"),
-                ("1R avant stop", f"{s['1R avant stop %']:.0f} %", f"hasard {b['1R avant stop %']:.0f} % · ±{verify.marge(V):.0f}"),
-                ("Moyenne à 24 h", f"{s['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
-            with st.expander("Détails"):
-                tab = pd.DataFrame({"cassures": s, "au hasard": b}).drop(index="cas")
-                st.dataframe(tab.round(1), width="stretch")
-                st.caption("1R = gagner autant que le risque pris (distance au stop). Suivi 48 h. Limites : l'entrée est prise à la "
-                           "première bougie de cassure (en direct, le scanner peut la signaler un peu plus tard), et ni les positions "
-                           "ni l'actualité ne sont rejouées.")
+    if V and "2e creux" in V:
+        lab = {"5m": "M5", "15m": "M15"}[V["tf"]]
+        for kind, name in (("2e creux", "Entrée au 2e creux"), ("tardive", "Entrée tardive (EMA20)")):
+            sg, b = V[kind], V["hasard " + kind]
+            with st.container(border=True):
+                st.markdown(f"**{name}**")
+                st.markdown(monsetup.verdict(sg, b))
+                if sg:
+                    kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
+                        ("Stop touché", f"{sg['stop touché %']:.0f} %", f"hasard {b['stop touché %']:.0f} %"),
+                        ("Moyenne à 24 h", f"{sg['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
+        with st.expander("Détails"):
+            st.caption("1R = gagner autant que le risque pris (distance entre l'entrée et le stop). Suivi 48 h. "
+                       "Les positions et l'actualité ne sont pas rejouées.")
+            if len(V["cas"]):
                 cas = V["cas"].sort_values("date", ascending=False).head(40).copy()
                 cas["date"] = cas.date.dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M")
-                st.dataframe(cas[["crypto", "date", "risque %", "gain max avant stop %", "à 24 h %", "1R avant stop"]].round(1),
-                             hide_index=True, width="stretch")
+                st.dataframe(cas[["crypto", "date", "risque %", "à 24 h %", "1R avant stop"]].round(1), hide_index=True, width="stretch")
