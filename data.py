@@ -67,8 +67,12 @@ def universe(n=150):
     for h in BINANCE_HOSTS:
         j, st = get_json(h + "/api/v3/ticker/24hr", timeout=20)
         if isinstance(j, list) and j:
+            # seulement les paires réellement en cotation (une paire retirée, ex. FTM devenu S, peut encore apparaître)
+            info, _ = get_json(h + "/api/v3/exchangeInfo", dict(symbolStatus="TRADING"), timeout=20)
+            live = {x["symbol"] for x in info.get("symbols", [])} if isinstance(info, dict) else None
             rows = [(t["symbol"][:-4], float(t["quoteVolume"]), float(t["lastPrice"]), float(t["priceChangePercent"]))
-                    for t in j if t["symbol"].endswith(QUOTE) and int(t.get("count", 1)) > 0]
+                    for t in j if t["symbol"].endswith(QUOTE) and int(t.get("count", 1)) > 0
+                    and (live is None or t["symbol"] in live)]
             df = pd.DataFrame(rows, columns=["crypto", "volume 24h $", "prix", "var 24h %"])
             df = df[~df.crypto.map(excluded)].sort_values("volume 24h $", ascending=False).head(n)
             df["source"] = "binance"
@@ -130,6 +134,8 @@ def candles(sym, tf, n=1000, source="binance"):
         df = f(sym, tf, n)
         if df is not None and len(df) > 30:
             df = df[~df.index.duplicated()]
+            if df.index[-1] < pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=3 * TF_MIN[tf] + 10):
+                continue                   # données figées : paire suspendue ou retirée de la cotation
             price = df.close.iat[-1]
             if df.index[-1] + pd.Timedelta(minutes=TF_MIN[tf]) > pd.Timestamp.now(tz="UTC"):
                 df = df.iloc[:-1]          # bougie en cours retirée des calculs
