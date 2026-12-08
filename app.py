@@ -63,7 +63,7 @@ def setup_chart(h, title, key):
     lo = df.low.to_numpy(); r = df.RSI.to_numpy()
     fig.add_trace(go.Scatter(x=[X(a), X(b)], y=[lo[a], lo[b]], mode="lines+markers", name="ligne rouge",
                              line=dict(color="#dc2626", width=3)), 1, 1)
-    for y, lab, c in ((h["entrée"], "entrée", "#2b6cff"), (h["stop"], "stop", "#991b1b"), (h["objectif"], "objectif", "#16a34a")):
+    for y, lab, c in ((h["entrée"], "entrée", "#2b6cff"), (h["stop"], "stop", "#991b1b"), (h["objectif"], "1re sortie", "#16a34a")):
         fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), annotation_text=lab, annotation_position="top left", row=1, col=1)
     fig.add_trace(go.Scatter(x=x, y=d.RSI, name="RSI", line=dict(color="#7c3aed", width=1.2)), 2, 1)
     fig.add_trace(go.Scatter(x=[X(a), X(b)], y=[r[a], r[b]], mode="lines+markers", name="ligne verte",
@@ -158,8 +158,9 @@ with tab1:
                 st.caption(("2e creux confirmé " if h["type"] == "2e creux" else "EMA20 passée au-dessus des EMA 50, 100 et 200 ")
                            + f"{quand} à {fp(h['signal'])} · RSI {h['rsi']}")
                 kv([("Entrée", fp(e), ""), ("Stop", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
-                    ("Objectif", fp(tg), f"{(tg / e - 1) * 100:+.1f} % · " + {"FVG": "FVG ouvert", "sommet": "ancien sommet", "2R": "2× le risque"}[h["objectif_type"]])])
-                st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} (sous la ligne rouge), vendre la moitié à {fp(tg)}.")
+                    ("1re sortie", fp(tg), f"{(tg / e - 1) * 100:+.1f} % · " + {"FVG": "FVG ouvert", "sommet": "ancien sommet", "2R": "2× le risque"}[h["objectif_type"]])])
+                st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} (sous la ligne rouge). À {fp(tg)} : vendre la moitié "
+                            "et remonter le stop à l'entrée. Le reste : vendre à la 1re clôture sous l'EMA20.")
                 for a in h["alertes"][:3]: st.markdown(f"⚠️ {a}")
                 with st.expander("📈 Graphique"):
                     setup_chart(h, lab, key=f"ch_scan_{h['crypto']}")
@@ -275,19 +276,20 @@ with tab4:
             with st.container(border=True):
                 st.markdown(f"**{name}**")
                 st.markdown(monsetup.verdict(sg, b))
-                if sg and "R moyen FVG" in sg:
-                    dR = sg["R moyen FVG"] - sg["R moyen sommet"]
-                    best = "pas de vraie différence" if abs(dR) < 0.15 else ("FVG" if dR > 0 else "ancien sommet")
-                    st.markdown(f"🎯 Sortie au **FVG ouvert** : {sg['R moyen FVG']:+.2f} R par trade "
-                                f"(atteint {sg['objectif FVG atteint %']:.0f} %) · à l'**ancien sommet** : {sg['R moyen sommet']:+.2f} R "
-                                f"(atteint {sg['objectif sommet atteint %']:.0f} %) → **{best}**")
+                if sg and "R moyen 2 temps" in sg:
+                    ex = {"en 2 temps": sg["R moyen 2 temps"], "tout au FVG": sg["R moyen FVG"], "tout à l'ancien sommet": sg["R moyen sommet"]}
+                    best = max(ex, key=ex.get); gap = ex[best] - sorted(ex.values())[-2]
+                    st.markdown("🎯 Sorties, **frais compris** : " + " · ".join(f"{k} **{v:+.2f} R**" for k, v in ex.items())
+                                + (f" → meilleure : **{best}**" if gap >= 0.15 else " → pas de vraie différence"))
                 if sg:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
                         ("Stop touché", f"{sg['stop touché %']:.0f} %", f"hasard {b['stop touché %']:.0f} %"),
                         ("Moyenne à 24 h", f"{sg['moyenne à 24 h %']:+.1f} %", f"hasard {b['moyenne à 24 h %']:+.1f} %")])
         with st.expander("Détails"):
             st.caption("1R = gagner autant que le risque pris (distance entre l'entrée et le stop). Suivi 48 h. "
-                       "Objectif FVG = bas du 1er trou baissier encore ouvert (unité du scan ou celle au-dessus) à au moins 1R. "
+                       "Frais comptés : 0,2 % aller-retour. 1re sortie = 1re résistance (FVG ouvert ou ancien sommet, unité du scan ou celle "
+                       "au-dessus) à au moins 1R et +1 %. En 2 temps : moitié à cette sortie, stop remonté à l'entrée, reste vendu "
+                       "sous l'EMA20. "
                        "Les positions et l'actualité ne sont pas rejouées.")
             if len(V["cas"]):
                 cas = V["cas"].sort_values("date", ascending=False).head(40).copy()

@@ -168,29 +168,62 @@ def fvg_targets(df, entry, bar_min):
     return [b for b, _ in merged]
 
 
-def target(df, entry, stop, bar_min, how="fvg"):
-    """Objectif = bas du 1er FVG baissier ouvert (unité du scan ou au-dessus) à au moins 1R ;
-    sinon 1er ancien sommet à au moins 1R ; sinon 2R."""
-    R = entry - stop
-    if how == "fvg":
-        lv = [v for v in fvg_targets(df, entry, bar_min) if v >= entry + R]
-        if lv: return lv[0], "FVG"
+FEE = 0.002          # frais aller-retour : 0,1 % à l'achat + 0,1 % à la vente
+MIN_GAIN_PCT = 1.0   # 1re sortie à au moins +1 % : en dessous, les frais mangent le gain (cas fréquent en M5)
+
+
+def resistances(df, entry, bar_min):
+    """Toutes les résistances au-dessus de l'entrée, du plus proche au plus loin : FVG baissiers ouverts et anciens
+    sommets, dans l'unité du scan et celle au-dessus."""
     days = {5: 1, 15: 3, 60: 7, 240: 21}.get(bar_min, 3)
-    lv = [v for v in setups.swing_levels(df, entry, 5, days, bar_min, "high", 0.5) if v >= entry + R]
-    if lv: return lv[0], "sommet"
-    return entry + 2 * R, "2R"
+    lv = [(v, "FVG") for v in fvg_targets(df, entry, bar_min)]
+    lv += [(v, "sommet") for v in setups.swing_levels(df, entry, 5, days, bar_min, "high", 0)]
+    rule = UP_TF.get(bar_min)
+    if rule:
+        up = _resample(df, rule)
+        lv += [(v, "sommet") for v in setups.swing_levels(up, entry, 3, days * 3, bar_min * 3, "high", 0)]
+    return sorted(lv)
+
+
+def target(df, entry, stop, bar_min, how="1re"):
+    """1re sortie : la 1re résistance (FVG ou ancien sommet, how="1re"), ou seulement un FVG (how="fvg"), ou seulement
+    un sommet (how="sommet"), à au moins 1R ET à au moins +1 % ; sinon 2R (et au moins +1 %)."""
+    R = entry - stop
+    need = max(entry + R, entry * (1 + MIN_GAIN_PCT / 100))
+    for v, kind in resistances(df, entry, bar_min):
+        if v >= need and (how == "1re" or (how == "fvg") == (kind == "FVG")):
+            return v, kind
+    return max(entry + 2 * R, need), "2R"
 
 
 def r_result(hi, lo, cl, j, entry, stop, tg, H):
-    """Résultat en R d'une sortie à l'objectif (ou au stop, ou à la fin du suivi), sans regarder le futur au moment j."""
+    """Sortie tout à l'objectif (ou au stop, ou à la fin du suivi), en R, frais compris."""
     R = entry - stop; end = min(len(cl) - 1, j + H)
     if end <= j or R <= 0: return None
     h, l = hi[j + 1:end + 1], lo[j + 1:end + 1]
     s = np.flatnonzero(l <= stop); t = np.flatnonzero(h >= tg)
     s = s[0] if len(s) else 10 ** 9; t = t[0] if len(t) else 10 ** 9
-    if t < s: return (tg - entry) / R, True
-    if s < 10 ** 9: return -1.0, False
-    return (cl[end] - entry) / R, False
+    px = tg if t < s else stop if s < 10 ** 9 else cl[end]
+    return (px - entry - FEE * entry) / R, t < s
+
+
+def two_step(hi, lo, cl, e20, j, entry, stop, t1, H):
+    """Sortie en deux temps : moitié à la 1re résistance, stop remonté à l'entrée (frais couverts), le reste vendu
+    à la 1re clôture sous l'EMA20. En R, frais compris. Un stop et un objectif sur la même bougie : stop d'abord."""
+    R = entry - stop; end = min(len(cl) - 1, j + H)
+    if end <= j or R <= 0: return None
+    half, p1, be = False, None, entry * (1 + FEE)
+    for k in range(j + 1, end + 1):
+        if not half:
+            if lo[k] <= stop: return (stop - entry - FEE * entry) / R, False
+            if hi[k] >= t1: half, p1 = True, t1
+            continue
+        if lo[k] <= be: p2 = be; break
+        if cl[k] < e20[k]: p2 = cl[k]; break
+    else:
+        p2 = cl[end]
+        if not half: return (cl[end] - entry - FEE * entry) / R, False
+    return (0.5 * (p1 - entry) + 0.5 * (p2 - entry) - FEE * entry) / R, True
 
 
 # ---------------- scan en direct ----------------
@@ -213,7 +246,7 @@ def scan(top_n=150, tf="5m", progress=None):
             s = live(df, price)
             if s:
                 s["signal"] = s["entrée"]; s["entrée"] = max(price, s["entrée"])   # on achète au prix du moment
-                tg, src = target(df, s["entrée"], s["stop"], bar_min)
+                tg, src = target(df, s["entrée"], s["stop"], bar_min, "1re")
                 hits.append(dict(s, crypto=sym, prix=price, objectif=tg, objectif_type=src, df=df))
             else:
                 w = watch(df, price)
@@ -253,7 +286,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
     for sym, (df, _) in D.items():
         if len(df) < 400: continue
         df = setups.enrich(df)
-        hi, lo, cl = (df[c].to_numpy() for c in ("high", "low", "close"))
+        hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
         start = len(df) - days * bpd - H
         for s in detect(df):
             for kind, j, e in (("2e creux", s["conf"], s["entry"]), ("tardive", s["late"], s["late_entry"])):
@@ -266,6 +299,9 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
                     tg, src = target(past, e, s["stop"], bar_min, how)
                     rr = r_result(hi, lo, cl, j, e, s["stop"], tg, H)
                     if rr: o[f"R {lab}"], o[f"obj {lab} atteint"], o[f"src {lab}"] = rr[0], rr[1], src
+                t1, _ = target(past, e, s["stop"], bar_min, "1re")
+                rr = two_step(hi, lo, cl, e20, j, e, s["stop"], t1, H)
+                if rr: o["R 2 temps"], o["obj 2 temps atteint"] = rr
                 rows[kind].append(o)
                 for k in rng.integers(max(start, 300), len(df) - 2, 10):
                     ob = outcome(hi, lo, cl, k, cl[k], cl[k] * (1 - o["risque %"] / 100), H)
@@ -275,7 +311,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         x = pd.DataFrame(x)
         if not len(x): return {}
         extra = {}
-        for lab in ("FVG", "sommet"):
+        for lab in ("FVG", "sommet", "2 temps"):
             if f"R {lab}" in x:
                 extra[f"R moyen {lab}"] = x[f"R {lab}"].mean()
                 extra[f"objectif {lab} atteint %"] = x[f"obj {lab} atteint"].astype(float).mean() * 100
