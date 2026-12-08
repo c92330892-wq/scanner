@@ -35,7 +35,7 @@ def legs(Z, ztf):
     for h in range(p["PIV"] * 2, n - p["PIV"]):
         if hi[h] < hi[max(0, h - p["PIV"] * 2):h + p["PIV"] + 1].max(): continue
         a0 = max(0, h - p["MAXLEG"]); a = a0 + int(np.argmin(lo[a0:h + 1]))
-        if a >= h: continue
+        if a >= h or hi[h] < hi[a:h + 1].max(): continue      # le sommet doit être le plus haut de la jambe
         L, Hh = lo[a], hi[h]
         if Hh / L - 1 < p["MINGAIN"]: continue
         lev = {r: Hh - r * (Hh - L) for r in FIBS}
@@ -124,8 +124,11 @@ def backtest(top_n=100, tf="5m", days=20, progress=None):
         for ztf in ("1h", "4h"):
             Z = _resample(df, RULE[ztf]).iloc[:-1]                 # dernière bougie de zone peut-être incomplète
             H = ZP[ztf]["H_DAYS"] * bpd
+            last = {}
             for lg in legs(Z, ztf):
                 for t in walk(df, lg, bar_min, H)[0]:
+                    if t["j"] - last.get(t["type"], -10 ** 9) < bpd // 4: continue   # même mouvement vu par 2 jambes voisines : 1 seul trade
+                    last[t["type"]] = t["j"]
                     r = fib_eval(hi, lo, cl, t["j"], t["entry"], t["stop"], lg["lev"], H, t["same_bar"])
                     if not r or t["j"] + H > len(df) - 1: continue     # seulement les trades au suivi complet
                     risk, gain = t["entry"] - t["stop"], lg["lev"][0.382] - t["entry"]
@@ -174,7 +177,8 @@ def scan(top_n=150, tf="5m", progress=None, only=None):
     U = data.universe(max(top_n, 250) if only else top_n); src0 = U.source.iat[0]
     if only: U = U[U.crypto.isin(only)]
     syms = U.crypto.tolist()
-    D = data.many_candles(syms, tf, 1000, src0, progress=lambda i, k: say(0.05 + 0.5 * i / k, f"Bougies {tf} : {i}/{k}"))
+    nb = {"5m": 2500, "15m": 1000}.get(tf, 1000)     # au moins 8 jours : une zone H4 vit jusqu'à 7 jours
+    D = data.many_candles(syms, tf, nb, src0, progress=lambda i, k: say(0.05 + 0.5 * i / k, f"Bougies {tf} : {i}/{k}"))
     Z1 = data.many_candles(syms, "1h", 300, src0, progress=lambda i, k: say(0.55 + 0.2 * i / k, f"Bougies H1 : {i}/{k}"))
     Z4 = data.many_candles(syms, "4h", 300, src0, progress=lambda i, k: say(0.75 + 0.2 * i / k, f"Bougies H4 : {i}/{k}"))
     say(0.96, "Recherche des zones…")
