@@ -243,7 +243,7 @@ def two_step(hi, lo, cl, e20, j, entry, stop, t1, H):
 
 
 # ---------------- scan en direct ----------------
-def scan(top_n=150, tf="5m", progress=None, setup="croisement"):
+def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None):
     import time
     from concurrent.futures import ThreadPoolExecutor
     import data, news, positions
@@ -251,8 +251,10 @@ def scan(top_n=150, tf="5m", progress=None, setup="croisement"):
     t0 = time.time(); say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]
     say(0.02, "Liste des cryptos…")
-    U = data.universe(top_n)
-    D = data.many_candles(U.crypto.tolist(), tf, 1000, U.source.iat[0],
+    U = data.universe(max(top_n, 250) if only else top_n)
+    src0 = U.source.iat[0]
+    if only: U = U[U.crypto.isin(only)]
+    D = data.many_candles(U.crypto.tolist(), tf, 1000, src0,
                           progress=lambda i, k: say(0.05 + 0.75 * i / k, f"Bougies : {i}/{k}"))
     say(0.82, "Recherche du setup…")
     hits, watch_list, errors = [], [], []
@@ -428,6 +430,80 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
     res["cas"] = pd.DataFrame([dict(o, setup=k) for k in KINDS for o in rows[k]])
     res.update(tf=tf, days=days, n=len(D))
     return res
+
+
+# ---------------- cryptos qui respectent le schéma ----------------
+SEL_DAYS = {"5m": 30, "15m": 90, "1h": 180, "4h": 540}
+SEL = dict(MIN_SIG=5,        # au moins 5 signaux sur la période de choix
+           TRAIN=2 / 3)      # 2/3 de l'historique pour choisir, le dernier tiers pour contrôler
+SAVE = __import__("pathlib").Path(__file__).with_name("retenues.json")
+
+
+def select_coins(top_n=100, tf="1h", setup="croisement", progress=None):
+    """Choisit les cryptos où le schéma a marché sur la 1re période, puis regarde si elles font encore mieux
+    que les autres sur la période suivante (jamais vue au moment du choix)."""
+    import data
+    say = progress or (lambda *a: None)
+    bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd; days = SEL_DAYS[tf]
+    say(0.02, "Liste des cryptos…")
+    U = data.universe(top_n)
+    D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, U.source.iat[0],
+                          progress=lambda i, k: say(0.05 + 0.8 * i / k, f"Historique {i}/{k}"))
+    say(0.88, "Rejeu du schéma crypto par crypto…")
+    rows = []
+    for sym, (df, _) in D.items():
+        if len(df) < 600: continue
+        df = setups.enrich(df)
+        hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
+        start = max(300, len(df) - days * bpd - H)
+        cut = start + int((len(df) - H - start) * SEL["TRAIN"])
+        sigs = detect_cross(df) if setup == "croisement" else detect(df)
+        for s in sigs:
+            j, e, stop = s["conf"], s["entry"], s["stop"]
+            if j < start: continue
+            if cut - H <= j < cut: continue                    # pas de trade à cheval sur les deux périodes
+            t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
+            rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
+            if rr: rows.append(dict(crypto=sym, date=df.index[j], R=rr[0], gagné=rr[0] > 0, période="choix" if j < cut else "contrôle"))
+    say(1.0, "Terminé")
+    x = pd.DataFrame(rows)
+    out = dict(tf=tf, setup=setup, days=days, n=len(D), cas=len(x))
+    if not len(x): return out
+    tr, te = x[x.période == "choix"], x[x.période == "contrôle"]
+    g = tr.groupby("crypto").R.agg(["size", "mean"])
+    keep = set(g[(g["size"] >= SEL["MIN_SIG"]) & (g["mean"] > 0)].index)
+    def st(y): return dict(cryptos=y.crypto.nunique(), cas=len(y), R=y.R.mean() if len(y) else np.nan,
+                           gagnants=y.gagné.mean() * 100 if len(y) else np.nan, total=y.R.sum())
+    a, b = te[te.crypto.isin(keep)], te[~te.crypto.isin(keep)]
+    out.update(retenues_choix=sorted(keep), contrôle_retenues=st(a), contrôle_autres=st(b),
+               début_contrôle=te.date.min() if len(te) else None)
+    # liste pour le direct : même règle, sur tout l'historique
+    ga = x.groupby("crypto").R.agg(["size", "mean"])
+    live = ga[(ga["size"] >= SEL["MIN_SIG"]) & (ga["mean"] > 0)].sort_values("mean", ascending=False)
+    out["liste"] = [dict(crypto=c, signaux=int(r["size"]), R=round(r["mean"], 2)) for c, r in live.iterrows()]
+    if len(a) < 20: v = "⚪ Trop peu de trades sur la période de contrôle pour conclure (moins de 20)."
+    elif a.R.mean() > 0 and a.R.mean() - (b.R.mean() if len(b) else 0) >= 0.15:
+        v = "🟢 Ça tient : les cryptos choisies ont continué à mieux marcher sur une période qu'on n'avait pas regardée."
+    elif a.R.mean() <= (b.R.mean() if len(b) else 0):
+        v = "🔴 Ça ne tient pas : les cryptos choisies ne font pas mieux que les autres ensuite. C'était de la chance."
+    else: v = "🟡 Un peu mieux, mais pas assez net pour s'y fier."
+    out["verdict"] = v
+    return out
+
+
+def save_list(res):
+    import json
+    try: d = json.loads(SAVE.read_text())
+    except Exception: d = {}
+    d[f"{res['setup']}|{res['tf']}"] = [r["crypto"] for r in res.get("liste", [])]
+    try: SAVE.write_text(json.dumps(d))
+    except Exception: pass
+
+
+def load_list(setup, tf):
+    import json
+    try: return json.loads(SAVE.read_text()).get(f"{setup}|{tf}")
+    except Exception: return None
 
 
 def verdict(sig, base):

@@ -159,10 +159,16 @@ with tab1:
         c1, c2 = st.columns(2)
         tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="m_tf")
         top_n = c2.selectbox("Cryptos", [50, 100, 150, 250], index=2, key="m_n")
+        ret = st.session_state.get("retenues", {}).get(f"{m_setup}|{tf}") or monsetup.load_list(m_setup, tf)
+        only = None
+        if ret:
+            if st.checkbox(f"Seulement les cryptos retenues ({len(ret)})", value=True, key="m_only"): only = ret
+        else:
+            st.caption("Pas encore de liste de cryptos retenues pour ce setup et cette unité (onglet 🧪 Vérifier).")
     if st.button("🔄 Analyser maintenant", type="primary", key="scan", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), m_setup)
+            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), m_setup, only)
         except Exception as e:
             st.error(f"Échec du scan : {type(e).__name__} : {e}")
             st.exception(e)
@@ -170,7 +176,7 @@ with tab1:
     S = st.session_state.get("res_scan")
     if S and "hits" in S:
         lab = TFN[S['tf']]
-        st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos en {lab} · {S['durée']:.0f} s</p>",
+        st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos{' retenues' if only else ''} en {lab} · {S['durée']:.0f} s</p>",
                     unsafe_allow_html=True)
         if not S["hits"]:
             st.info("Aucune entrée en ce moment. **Pas de trade.**")
@@ -296,6 +302,39 @@ with tab4:
     c1, c2 = st.columns(2)
     v_tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="v_tf")
     v_n = c2.selectbox("Cryptos", [50, 100, 150], index=1, key="v_n")
+    with st.container(border=True):
+        st.markdown("**🎯 Les cryptos qui respectent le schéma**")
+        st.caption("Choisit les cryptos où « EMA serrées + croisement » a gagné (au moins 5 signaux, résultat moyen positif, "
+                   "frais compris) sur les 2/3 de l'historique, puis vérifie sur le dernier tiers, jamais regardé, si elles font "
+                   "encore mieux que les autres. Historique : 30 j en M5, 90 j en M15, 180 j en H1, 540 j en H4.")
+        if st.button("🎯 Trouver les cryptos qui marchent", key="sel_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_sel = monsetup.select_coins(v_n, v_tf, "croisement", lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        R = st.session_state.get("res_sel")
+        if R and "verdict" in R:
+            a, b = R["contrôle_retenues"], R["contrôle_autres"]
+            st.markdown(R["verdict"])
+            dc = R["début_contrôle"].tz_convert(TZ).strftime("%d/%m") if R.get("début_contrôle") is not None else "?"
+            st.markdown(f"Période de contrôle (depuis le {dc}), en {TFN[R['tf']]}, sortie en 2 temps, frais compris :")
+            kv([("Choisies", f"{a['R']:+.2f} R", f"{a['cryptos']} cryptos · {a['cas']} trades · {a['gagnants']:.0f} % gagnants"),
+                ("Les autres", f"{b['R']:+.2f} R", f"{b['cryptos']} cryptos · {b['cas']} trades · {b['gagnants']:.0f} % gagnants")])
+            L = R.get("liste", [])
+            if L:
+                st.markdown(f"**Liste pour le scan** ({len(L)}, choisie sur tout l'historique) : "
+                            + ", ".join(f"{r['crypto']} ({r['R']:+.1f} R · {r['signaux']})" for r in L))
+                if R["verdict"].startswith("🟢") or st.checkbox("Utiliser quand même cette liste", key="sel_force"):
+                    if st.button("✅ Utiliser cette liste dans le scanner", key="sel_use", width="stretch"):
+                        st.session_state.setdefault("retenues", {})[f"croisement|{R['tf']}"] = [r["crypto"] for r in L]
+                        monsetup.save_list(R)
+                        st.success(f"Le scanner {TFN[R['tf']]} (setup croisement) ne regardera que ces {len(L)} cryptos.")
+            else:
+                st.markdown("Aucune crypto ne remplit les conditions.")
+        elif R:
+            st.markdown("Aucun signal trouvé sur l'historique.")
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
