@@ -27,6 +27,7 @@ header[data-testid="stHeader"]{display:none}
 </style>""", unsafe_allow_html=True)
 
 TZ = "Europe/Paris"
+TFN = {"5m": "M5", "15m": "M15", "1h": "H1", "4h": "H4"}
 COL = {20: "#ff4f00", 50: "#2b6cff", 100: "#9b5cf6", 200: "#888888"}
 
 
@@ -104,7 +105,7 @@ with tab1:
                "cassure de la droite baissière du RSI (orange) → entrée au 2e creux. Pas un conseil financier.")
     with st.expander("⚙️ Réglages"):
         c1, c2 = st.columns(2)
-        tf = c1.selectbox("Unité", ["5m", "15m"], index=0, format_func={'5m': 'M5', '15m': 'M15'}.get, key="m_tf")
+        tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="m_tf")
         top_n = c2.selectbox("Cryptos", [50, 100, 150, 250], index=2, key="m_n")
     if st.button("🔄 Analyser maintenant", type="primary", key="scan", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
@@ -116,7 +117,7 @@ with tab1:
         bar.empty()
     S = st.session_state.get("res_scan")
     if S and "hits" in S:
-        lab = {'5m': 'M5', '15m': 'M15'}[S['tf']]
+        lab = TFN[S['tf']]
         st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos en {lab} · {S['durée']:.0f} s</p>",
                     unsafe_allow_html=True)
         if not S["hits"]:
@@ -147,7 +148,7 @@ with tab1:
                                 "Relance le scan dans quelques bougies.")
                     with st.expander("📈 Graphique"):
                         chart(w["df"], [(w["support"], "ligne rouge", "#dc2626"), (w["stop"], "stop", "#991b1b")], n=150,
-                              title={'5m': 'M5', '15m': 'M15'}[S['tf']], key=f"ch_w_{w['crypto']}")
+                              title=TFN[S['tf']], key=f"ch_w_{w['crypto']}")
         if S.get("erreurs"):
             st.caption(f"{len(S['erreurs'])} crypto(s) ignorée(s) (données incomplètes).")
 
@@ -226,22 +227,22 @@ with tab3:
 # ======================= VÉRIFIER =======================
 with tab4:
     st.markdown("### 🧪 Ton setup marche-t-il ?")
-    st.caption("Rejoue ton setup sur l'historique (10 jours en M5, 30 jours en M15) et le compare à des entrées au hasard "
+    st.caption("Rejoue ton setup sur l'historique (10 jours en M5, 30 en M15, 60 en H1, 180 en H4) et le compare à des entrées au hasard "
                "sur les mêmes cryptos, avec le même stop.")
     c1, c2 = st.columns(2)
-    v_tf = c1.selectbox("Unité", ["5m", "15m"], index=0, format_func={"5m": "M5", "15m": "M15"}.get, key="v_tf")
+    v_tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="v_tf")
     v_n = c2.selectbox("Cryptos", [50, 100, 150], index=1, key="v_n")
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_v = monsetup.backtest(v_n, v_tf, 10 if v_tf == "5m" else 30, lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_v = monsetup.backtest(v_n, v_tf, {"5m": 10, "15m": 30, "1h": 60, "4h": 180}[v_tf], lambda f, t: bar.progress(min(f, 1.0), t))
         except Exception as e:
             st.error(f"Échec : {type(e).__name__} : {e}")
             st.exception(e)
         bar.empty()
     V = st.session_state.get("res_v")
     if V and "2e creux" in V:
-        lab = {"5m": "M5", "15m": "M15"}[V["tf"]]
+        lab = TFN[V["tf"]]
         for kind, name in (("2e creux", "Entrée au 2e creux"), ("tardive", "Entrée tardive (EMA20)")):
             sg, b = V[kind], V["hasard " + kind]
             with st.container(border=True):

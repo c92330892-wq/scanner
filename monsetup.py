@@ -115,7 +115,7 @@ def watch(df, price, recent=4):
 
 
 def target(df, entry, stop, bar_min):
-    days = {5: 1, 15: 3, 60: 7}.get(bar_min, 3)
+    days = {5: 1, 15: 3, 60: 7, 240: 21}.get(bar_min, 3)
     R = entry - stop
     lv = [v for v in setups.swing_levels(df, entry, 5, days, bar_min, "high", 0.5) if v >= entry + R]
     return lv[0] if lv else entry + 2 * R
