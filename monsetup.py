@@ -703,6 +703,89 @@ def sel_text(R):
     return "\n".join(out)
 
 
+# ---------------- suivi d'une liste figée ----------------
+FROZEN = __import__("pathlib").Path(__file__).with_name("figée.txt")
+
+
+def freeze_code(setup, tf, syms, when=None):
+    when = (when or pd.Timestamp.now(tz="UTC")).strftime("%Y-%m-%dT%H:%MZ")
+    code = f"FIGÉE|{setup}|{tf}|{when}|" + ",".join(syms)
+    try: FROZEN.write_text(code)
+    except Exception: pass
+    return code
+
+
+def read_code(code):
+    """'FIGÉE|setup|tf|date|A,B,C' -> dict, ou None si le texte n'est pas reconnu."""
+    try:
+        tag, setup, tf, when, syms = code.strip().split("|")
+        assert tag == "FIGÉE"
+        return dict(setup=setup, tf=tf, depuis=pd.Timestamp(when.replace("Z", "")).tz_localize("UTC"),
+                    cryptos=[x.strip() for x in syms.split(",") if x.strip()])
+    except Exception:
+        return None
+
+
+def last_frozen():
+    try: return FROZEN.read_text()
+    except Exception: return ""
+
+
+def follow_list(code, top_n=100, progress=None):
+    """Ce qu'a donné la liste figée, uniquement sur les signaux apparus APRÈS la date où elle a été figée,
+    comparé aux autres cryptos du top sur la même période. Seuls les trades terminés (48 h de suivi) comptent."""
+    import data
+    F = read_code(code)
+    if not F: return {"erreur": "Texte non reconnu : colle le texte complet qui commence par FIGÉE|"}
+    say = progress or (lambda *a: None)
+    tf, setup, since = F["tf"], F["setup"], F["depuis"]
+    bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd
+    elapsed = int((pd.Timestamp.now(tz="UTC") - since) / pd.Timedelta(minutes=bar_min))
+    say(0.02, "Liste des cryptos…")
+    U = data.universe(max(top_n, 250)); src0 = U.source.iat[0]
+    syms = list(dict.fromkeys(U.crypto.head(top_n).tolist() + [c for c in F["cryptos"] if c in set(U.crypto)]))
+    D = data.many_candles(syms, tf, elapsed + 400, src0, progress=lambda i, k: say(0.05 + 0.85 * i / k, f"Historique {i}/{k}"))
+    rows, en_cours = [], {"liste": 0, "autres": 0}
+    for sym, (df, _) in D.items():
+        if len(df) < 350: continue
+        df = setups.enrich(df)
+        hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
+        grp = "liste" if sym in F["cryptos"] else "autres"
+        top = exit_line(df)
+        for s in {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df):
+            j, e, stop = s["conf"], s["entry"], s["stop"]
+            if df.index[j] < since: continue
+            if j + H > len(df) - 1: en_cours[grp] += 1; continue
+            if setup == "nuage": rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
+            else:
+                t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
+                rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
+            if rr: rows.append(dict(crypto=sym, groupe=grp, date=df.index[j], R=rr[0]))
+    say(1.0, "Terminé")
+    x = pd.DataFrame(rows, columns=["crypto", "groupe", "date", "R"])
+    def st(y): return dict(cryptos=y.crypto.nunique(), cas=len(y), R=y.R.mean() if len(y) else np.nan,
+                           gagnants=(y.R > 0).mean() * 100 if len(y) else np.nan, total=y.R.sum())
+    a, b = st(x[x.groupe == "liste"]), st(x[x.groupe == "autres"])
+    jours = (pd.Timestamp.now(tz="UTC") - since) / pd.Timedelta(days=1)
+    if a["cas"] < 20: v = f"⚪ Pas encore assez de trades terminés sur la liste ({a['cas']}, il en faut 20). Reviens plus tard."
+    elif a["R"] > 0 and a["R"] - b["R"] >= 0.15: v = "🟢 La liste figée gagne et fait mieux que les autres sur des jours neufs."
+    elif a["R"] - b["R"] >= 0.15: v = "🟡 La liste fait mieux que les autres, mais perd encore."
+    else: v = "🔴 La liste figée ne fait pas mieux que les autres sur des jours neufs."
+    par = (x[x.groupe == "liste"].groupby("crypto").R.agg(["size", "mean"]).sort_values("mean", ascending=False)
+           .round(2).rename(columns={"size": "trades", "mean": "R moyen"}))
+    return dict(F, jours=jours, liste=a, autres=b, en_cours=en_cours, verdict=v, par_crypto=par)
+
+
+def follow_text(Rf):
+    a, b = Rf["liste"], Rf["autres"]
+    f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and np.isnan(v)) else format(v, fmt)
+    return (f"Suivi liste figée {Rf['setup']} {Rf['tf']} · depuis {Rf['depuis']:%d/%m %H:%M} UTC ({Rf['jours']:.1f} j)\n{Rf['verdict']}\n"
+            f"liste : {f(a['R'], '+.2f')} R ({a['cas']} trades, {f(a['gagnants'], '.0f')} % gagnants, total {f(a['total'], '+.1f')} R) · "
+            f"autres : {f(b['R'], '+.2f')} R ({b['cas']} trades, {f(b['gagnants'], '.0f')} %)\n"
+            f"en cours : liste {Rf['en_cours']['liste']}, autres {Rf['en_cours']['autres']}\n"
+            + " · ".join(f"{c} {r['R moyen']:+.2f}R/{int(r['trades'])}" for c, r in Rf["par_crypto"].iterrows()))
+
+
 def save_list(res, key=None):
     import json
     try: d = json.loads(SAVE.read_text())
