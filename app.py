@@ -156,7 +156,7 @@ with tab1:
                        format_func={"nuage": "EMA + nuage", "croisement": "EMA serrées + croisement", "2e creux": "2e creux RSI"}.get)
     if m_setup == "nuage":
         st.caption("EMA rangées 200 > 100 > 50 > 20 et **serrées** · l'EMA20 passe au-dessus des EMA 50 et 100 (pas besoin d'attendre la 200) **et** le prix "
-                   "sort par le haut du nuage Ichimoku → entrée. **Sortie** quand l'EMA20 repasse sous l'EMA100. "
+                   "sort par le haut du nuage Ichimoku → entrée. **Sortie** quand l'EMA20 repasse sous l'EMA50. "
                    "Stop de sécurité sous la zone serrée. Pas un conseil financier.")
     elif m_setup == "croisement":
         st.caption("EMA rangées 200 > 100 > 50 > 20, **serrées** (écart ≤ 3 ATR) et plates · puis l'EMA20 passe au-dessus des "
@@ -173,10 +173,13 @@ with tab1:
             if st.checkbox(f"Seulement les cryptos retenues ({len(ret)})", value=True, key="m_only"): only = ret
         else:
             st.caption("Pas encore de liste de cryptos retenues pour ce setup et cette unité (onglet 🧪 Vérifier).")
+    m_trend = st.selectbox("Filtre tendance du token", ["aucun", "SMA50 4h", "SMA50 1j", "structure 4h", "tout haussier"], key="m_trend",
+                           help="SMA50 : le prix au-dessus de sa moyenne simple 50. Structure 4h : sommets et creux de plus en plus hauts. "
+                                "Tout haussier : les trois à la fois.")
     if st.button("🔄 Analyser maintenant", type="primary", key="scan", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), m_setup, only)
+            st.session_state.res_scan = monsetup.scan(top_n, tf, lambda f, t: bar.progress(min(f, 1.0), t), m_setup, only, None if m_trend == "aucun" else m_trend)
         except Exception as e:
             st.error(f"Échec du scan : {type(e).__name__} : {e}")
             st.exception(e)
@@ -186,6 +189,8 @@ with tab1:
         lab = TFN[S['tf']]
         st.markdown(f"<p class='small'>Scan du {S['heure']:%d/%m à %H:%M} · {S['n']} cryptos{' retenues' if only else ''} en {lab} · {S['durée']:.0f} s</p>",
                     unsafe_allow_html=True)
+        if S.get("écartés"):
+            st.caption(f"{S['écartés']} signal(aux) écarté(s) par le filtre « {S['filtre']} ».")
         if not S["hits"]:
             st.info("Aucune entrée en ce moment. **Pas de trade.**")
         for h in S["hits"]:
@@ -201,14 +206,18 @@ with tab1:
                            + f"{quand} à {fp(h['signal'])} · RSI {h['rsi']}")
                 if h["type"] == "nuage":
                     kv([("Entrée", fp(e), ""), ("Stop sécurité", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
-                        ("Sortie", "EMA20 < EMA100", "quand elle repasse dessous")])
+                        ("Sortie", "EMA20 < EMA50", "quand elle repasse dessous")])
                     st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop de sécurité {fp(stop)}. **Vendre tout** à la 1re clôture "
-                                "où l'EMA20 repasse sous l'EMA100 (le scan te le signale dans 🔴 Sortir).")
+                                "où l'EMA20 repasse sous l'EMA50 (le scan te le signale dans 🔴 Sortir).")
                 else:
                   kv([("Entrée", fp(e), ""), ("Stop", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
                     ("1re sortie", fp(tg), f"{(tg / e - 1) * 100:+.1f} % · " + {"FVG": "FVG ouvert", "sommet": "ancien sommet", "2R": "2× le risque"}[h["objectif_type"]])])
                   st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop {fp(stop)} ({'sous la zone serrée' if h['type'] == 'croisement' else 'sous la ligne rouge'}). À {fp(tg)} : vendre la moitié "
                             "et remonter le stop à l'entrée. Le reste : vendre à la 1re clôture sous l'EMA20.")
+                T_ = h.get("tendance") or {}
+                if T_:
+                    ic = lambda v: "✅" if v else ("❌" if v is False else "?")
+                    st.markdown("Tendance du token : " + " · ".join(f"{k} {ic(T_.get(k))}" for k in ("SMA50 4h", "SMA50 1j", "structure 4h")))
                 for a in h["alertes"][:3]: st.markdown(f"⚠️ {a}")
                 with st.expander("📈 Graphique"):
                     setup_chart(h, lab, key=f"ch_scan_{h['crypto']}")
@@ -221,7 +230,8 @@ with tab1:
             for w in W[:12]:
                 with st.container(border=True):
                     st.markdown(f"**{tv(w['crypto'])}** · prix {fp(w['prix'])} · EMA du haut {fp(w['niveau'])} ({w['écart']:+.1f} %) · RSI {w['rsi']}")
-                    st.markdown(f"👉 Entrer seulement quand l'EMA20 passe au-dessus des EMA 50, 100 et 200. Stop vers {fp(w['stop'])}.")
+                    st.markdown(("👉 Entrer seulement quand l'EMA20 passe au-dessus des EMA 50 et 100 et que le prix sort du nuage. " if S.get("setup") == "nuage"
+                                 else "👉 Entrer seulement quand l'EMA20 passe au-dessus des EMA 50, 100 et 200. ") + f"Stop vers {fp(w['stop'])}.")
                     with st.expander("📈 Graphique"):
                         chart(w["df"], [(w["niveau"], "EMA du haut", "#f59e0b"), (w["stop"], "stop", "#991b1b")], n=150,
                               title=TFN[S['tf']], key=f"ch_w_{w['crypto']}")
@@ -238,7 +248,7 @@ with tab1:
                               title=TFN[S['tf']], key=f"ch_w_{w['crypto']}")
         X_ = S.get("sorties", [])
         if X_:
-            st.markdown(f"**🔴 Sortir** ({len(X_)}) : l'EMA20 vient de repasser sous l'EMA100 après un signal EMA + nuage.")
+            st.markdown(f"**🔴 Sortir** ({len(X_)}) : l'EMA20 vient de repasser sous l'EMA50 après un signal EMA + nuage.")
             for x in X_:
                 quand = "à l'instant" if x["age"] == 0 else f"il y a {x['age']} bougie(s)"
                 st.markdown(f"• **{tv(x['crypto'])}** · sortie à {fp(x['sortie'])} ({quand}) · "
@@ -323,7 +333,7 @@ with tab3:
 # ======================= VÉRIFIER =======================
 with tab4:
     st.markdown("### 🧪 Ton setup marche-t-il ?")
-    st.caption("Rejoue ton setup sur l'historique (10 jours en M5, 30 en M15, 60 en H1, 180 en H4) et le compare à des entrées au hasard "
+    st.caption("Rejoue ton setup sur l'historique (20 jours en M5, 30 en M15, 60 en H1, 180 en H4) et le compare à des entrées au hasard "
                "sur les mêmes cryptos, avec le même stop.")
     c1, c2 = st.columns(2)
     v_tf = c1.selectbox("Unité", ["5m", "15m", "1h", "4h"], index=0, format_func=TFN.get, key="v_tf")
@@ -334,7 +344,7 @@ with tab4:
                    "frais compris) sur les 2/3 de l'historique, puis vérifie sur le dernier tiers, jamais regardé, si elles font "
                    "encore mieux que les autres. Historique : 30 j en M5, 90 j en M15, 180 j en H1, 540 j en H4.")
         sel_setup = st.radio("Setup à tester", ["nuage", "croisement"], horizontal=True, key="sel_setup",
-                             format_func={"nuage": "EMA + nuage (sortie sous EMA100)", "croisement": "EMA serrées + croisement (sortie 2 temps)"}.get)
+                             format_func={"nuage": "EMA + nuage (sortie sous EMA50)", "croisement": "EMA serrées + croisement (sortie 2 temps)"}.get)
         if st.button("🎯 Trouver les cryptos qui marchent", key="sel_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
@@ -366,7 +376,7 @@ with tab4:
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
-            st.session_state.res_v = monsetup.backtest(v_n, v_tf, {"5m": 10, "15m": 30, "1h": 60, "4h": 180}[v_tf], lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_v = monsetup.backtest(v_n, v_tf, {"5m": 20, "15m": 30, "1h": 60, "4h": 180}[v_tf], lambda f, t: bar.progress(min(f, 1.0), t))
         except Exception as e:
             st.error(f"Échec : {type(e).__name__} : {e}")
             st.exception(e)
@@ -374,7 +384,7 @@ with tab4:
     V = st.session_state.get("res_v")
     if V and "croisement" in V:
         lab = TFN[V["tf"]]
-        for kind, name in (("nuage", "EMA 50/100 + sortie du nuage (sortie sous EMA100)"), ("croisement", "EMA serrées + croisement (≤ 3 ATR)"), ("croisement serré", "Très serrées + croisement (≤ 2 ATR)"),
+        for kind, name in (("nuage", "EMA 50/100 + sortie du nuage (sortie sous EMA50)"), ("croisement", "EMA serrées + croisement (≤ 3 ATR)"), ("croisement serré", "Très serrées + croisement (≤ 2 ATR)"),
                            ("2e creux", "Entrée au 2e creux"), ("tardive", "Entrée tardive (EMA20)")):
             if kind not in V: continue
             sg, b = V[kind], V["hasard " + kind]
@@ -383,11 +393,11 @@ with tab4:
                 st.markdown(monsetup.verdict(sg, b))
                 if sg and "R moyen 2 temps" in sg:
                     ex = {"en 2 temps": sg["R moyen 2 temps"], "tout au FVG": sg["R moyen FVG"], "tout à l'ancien sommet": sg["R moyen sommet"]}
-                    if "R moyen EMA20" in sg: ex["EMA20 sous EMA100"] = sg["R moyen EMA20"]
+                    if "R moyen EMA20" in sg and kind != "2e creux": ex["EMA20 sous EMA50"] = sg["R moyen EMA20"]
                     best = max(ex, key=ex.get); gap = ex[best] - sorted(ex.values())[-2]
                     st.markdown("🎯 Sorties, **frais compris** : " + " · ".join(f"{k} **{v:+.2f} R**" for k, v in ex.items())
                                 + (f" → meilleure : **{best}**" if gap >= 0.15 else " → pas de vraie différence"))
-                    if "durée EMA20 h" in sg: st.caption(f"Sortie quand l'EMA20 passe sous l'EMA100 : position gardée {sg['durée EMA20 h']:.0f} h en médiane.")
+                    if "durée EMA20 h" in sg: st.caption(f"Sortie quand l'EMA20 passe sous l'EMA50 : position gardée {sg['durée EMA20 h']:.0f} h en médiane.")
                 if sg and "diag" in sg:
                     dg = sg["diag"]; BAISSE = "baisse d'abord %"
                     st.markdown(f"📏 **1re résistance** à **+{dg['dist R1 %']:.1f} %** pour un **stop à −{dg['dist stop %']:.1f} %** (médianes). "
@@ -396,12 +406,19 @@ with tab4:
                     t = sg["diag par ratio"].rename(columns={"cas": "cas", "r1_avant_stop": "atteinte %", "R_net": "R net"})
                     t.index.name = "gain/risque"; t["atteinte %"] = t["atteinte %"].round(0)
                     st.dataframe(t, width="stretch")
-                for sub, txt in ((" · BTC haussier", "Seulement si BTC > moyenne 50 j"), (" · volume fort", "Seulement si volume ≥ 2× la normale")):
+                rk = "R moyen EMA20" if kind == "nuage" else "R moyen 2 temps"
+                F = []
+                for sub, txt in (("", "aucun"), (" · BTC haussier", "BTC haussier"), (" · SMA50 4h", "SMA50 4h"), (" · SMA50 1j", "SMA50 1j"),
+                                 (" · structure 4h", "structure 4h"), (" · tout haussier", "tout haussier"), (" · volume fort", "volume ≥ 2×")):
                     s2 = V.get(kind + sub)
-                    if s2 and s2.get("cas", 0) >= 15:
-                        hz = V.get("hasard " + kind + sub) or b
-                        st.markdown(f"🔎 {txt} : {s2['cas']} cas · 1R avant stop **{s2['1R avant stop %']:.0f} %** (hasard {hz['1R avant stop %']:.0f} %) · "
-                                    + (f"sortie EMA100 **{s2.get('R moyen EMA20', float('nan')):+.2f} R**" if kind == "nuage" else f"en 2 temps **{s2.get('R moyen 2 temps', float('nan')):+.2f} R**"))
+                    if not s2: continue
+                    hz = V.get("hasard " + kind + sub) or b
+                    ok = s2.get("cas", 0) >= 15
+                    F.append({"filtre": txt, "cas": s2["cas"], "1R %": round(s2["1R avant stop %"]) if ok else None,
+                              "hasard %": round(hz["1R avant stop %"]) if ok and hz else None, "R": round(s2.get(rk, np.nan), 2) if ok else None})
+                if len(F) > 1:
+                    st.markdown(f"🔎 **Filtres** (R = sortie {'EMA20 sous EMA50' if kind == 'nuage' else 'en 2 temps'}, frais compris) :")
+                    st.dataframe(pd.DataFrame(F).set_index("filtre"), width="stretch")
                 if sg:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
                         ("Stop touché", f"{sg['stop touché %']:.0f} %", f"hasard {b['stop touché %']:.0f} %"),

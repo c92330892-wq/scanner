@@ -243,7 +243,7 @@ def two_step(hi, lo, cl, e20, j, entry, stop, t1, H):
 
 
 # ---------------- scan en direct ----------------
-def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None):
+def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None, trend=None):
     import time
     from concurrent.futures import ThreadPoolExecutor
     import data, news, positions
@@ -281,13 +281,19 @@ def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None):
         try: nc = news_pros_cons(news.news(h["crypto"], news.coin_name(h["crypto"]))[1])[1]
         except Exception: nc = []
         h["alertes"] = pc + nc
+        try: h["tendance"] = trend_now(h["crypto"], src0)
+        except Exception: h["tendance"] = {}
         return h
     with ThreadPoolExecutor(4) as pool:
         hits = list(pool.map(flags, hits))
+    écartés = 0
+    if trend:
+        keep = [h for h in hits if h["tendance"].get(trend)]
+        écartés, hits = len(hits) - len(keep), keep
     hits.sort(key=lambda h: (h["type"] == "tardive", h["age"]))
     say(1.0, "Terminé")
     watch_list.sort(key=lambda w: w.get("écart", w["prix"] / w["support"]))
-    return {"hits": hits, "watch": watch_list, "n": len(D), "tf": tf, "setup": setup, "sorties": exits, "erreurs": errors, "durée": time.time() - t0,
+    return {"hits": hits, "watch": watch_list, "n": len(D), "tf": tf, "setup": setup, "sorties": exits, "filtre": trend, "écartés": écartés, "erreurs": errors, "durée": time.time() - t0,
             "heure": pd.Timestamp.now(tz="Europe/Paris")}
 
 
@@ -353,7 +359,7 @@ def cloud(df):
 
 
 ENTRY_OVER = (50, 100)   # entrée « nuage » : l'EMA20 passe au-dessus des EMA 50 et 100 (pas besoin d'attendre la 200)
-EXIT_EMA = 100           # sortie : l'EMA20 repasse sous l'EMA100
+EXIT_EMA = 50            # sortie : l'EMA20 repasse sous l'EMA50
 
 
 def ema_top(df, over=ENTRY_OVER):
@@ -384,7 +390,7 @@ def detect_cloud(df):
 
 
 def ema_exit(lo, cl, e20, top, j, entry, stop, H):
-    """Sortie à la 1re clôture où l'EMA20 repasse sous `top` (l'EMA100) ; stop de sécurité. En R, frais compris."""
+    """Sortie à la 1re clôture où l'EMA20 repasse sous `top` (l'EMA50) ; stop de sécurité. En R, frais compris."""
     R = entry - stop; end = min(len(cl) - 1, j + H)
     if end <= j or R <= 0: return None
     for k in range(j + 1, end + 1):
@@ -418,6 +424,54 @@ def exit_now(df, recent=3, look=200):
     return None
 
 
+# ---------------- filtres de tendance sur le token lui-même ----------------
+TRENDS = ("SMA50 4h", "SMA50 1j", "structure 4h", "tout haussier")
+
+
+def trend_series(h4, d1):
+    """Pour chaque filtre : 1 (haussier), 0 ou NaN, indexé par l'heure où l'info est connue (clôture de la bougie).
+    SMA50 4h / 1j : clôture au-dessus de la moyenne simple 50. Structure 4h : les 2 derniers sommets ET les 2 derniers
+    creux confirmés (3 bougies de chaque côté) sont de plus en plus hauts."""
+    out = {}
+    def sma_up(d):
+        m = d.close.rolling(50).mean()
+        return np.where(m.notna(), (d.close > m).astype(float), np.nan)
+    if h4 is not None and len(h4) > 60:
+        t = h4.index + pd.Timedelta(hours=4)
+        out["SMA50 4h"] = pd.Series(sma_up(h4), index=t)
+        hi, lo, L = h4.high.to_numpy(), h4.low.to_numpy(), 3
+        ph, pl = setups._pivots(h4.high, L, L, "high"), setups._pivots(h4.low, L, L, "low")
+        v = np.full(len(h4), np.nan)
+        for m in range(len(h4)):
+            a, b = ph[ph + L <= m], pl[pl + L <= m]
+            if len(a) >= 2 and len(b) >= 2:
+                v[m] = float(hi[a[-1]] > hi[a[-2]] and lo[b[-1]] > lo[b[-2]])
+        out["structure 4h"] = pd.Series(v, index=t)
+    if d1 is not None and len(d1) > 55:
+        out["SMA50 1j"] = pd.Series(sma_up(d1), index=d1.index + pd.Timedelta(days=1))
+    return out
+
+
+def trend_at(ts, T):
+    """Valeurs des filtres connues à l'instant T (True / False / None)."""
+    r = {}
+    for k in ("SMA50 4h", "SMA50 1j", "structure 4h"):
+        s = ts.get(k); v = np.nan
+        if s is not None:
+            i = s.index.searchsorted(T, side="right") - 1
+            if i >= 0: v = s.iat[i]
+        r[k] = None if pd.isna(v) else bool(v)
+    vals = [r[k] for k in ("SMA50 4h", "SMA50 1j", "structure 4h")]
+    r["tout haussier"] = None if None in vals else all(vals)
+    return r
+
+
+def trend_now(sym, source="binance"):
+    import data
+    h4, _ = data.candles(sym, "4h", 200, source); d1, _ = data.candles(sym, "1d", 120, source)
+    return trend_at(trend_series(h4, d1), pd.Timestamp.now(tz="UTC"))
+
+
 # ---------------- vérification sur l'historique ----------------
 def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
     import data
@@ -428,8 +482,13 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
     U = data.universe(top_n)
     D = data.many_candles(U.crypto.tolist(), tf, days * bpd + 300 + H, U.source.iat[0],
                           progress=lambda i, k: say(0.05 + 0.8 * i / k, f"Historique {i}/{k}"))
+    say(0.86, "Tendance 4h et daily…")
+    syms = list(D)
+    H4 = data.many_candles(syms, "4h", days * 6 + 150, U.source.iat[0])
+    D1 = data.many_candles(syms, "1d", days + 80, U.source.iat[0])
     say(0.9, "Rejeu du setup…")
     rng = np.random.default_rng(seed)
+    step = pd.Timedelta(minutes=bar_min)
     KINDS = ("nuage", "croisement", "croisement serré", "2e creux", "tardive")
     rows = {k: [] for k in KINDS} | {"hasard " + k: [] for k in KINDS}
     # filtre BTC : BTC au-dessus de sa moyenne 50 jours (clôture de la veille, pour ne rien voir du futur)
@@ -448,13 +507,15 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         df = setups.enrich(df)
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
         top = exit_line(df)
+        TS = trend_series(H4.get(sym, (None,))[0], D1.get(sym, (None,))[0])
+        def tags(i): return {"T " + k: v for k, v in trend_at(TS, df.index[i] + step).items()}
         vol = df["volume"].to_numpy() if "volume" in df else None
         start = len(df) - days * bpd - H
         def add(kind, j, e, stop):
             if j is None or j < start: return
             o = outcome(hi, lo, cl, j, e, stop, H)
             if not o: return
-            o.update(crypto=sym, date=df.index[j], btc=btc_at(df.index[j]))
+            o.update(crypto=sym, date=df.index[j], btc=btc_at(df.index[j]), **tags(j))
             if vol is not None and j > 50:
                 med = np.median(vol[j - 50:j])
                 o["volume x"] = vol[j] / med if med > 0 else np.nan
@@ -475,7 +536,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
             for k in rng.integers(max(start, 300), len(df) - 2, 10):
                 ob = outcome(hi, lo, cl, k, cl[k], cl[k] * (1 - o["risque %"] / 100), H)
                 if ob:
-                    ob["btc"] = btc_at(df.index[k]); rows["hasard " + kind].append(ob)
+                    ob.update(btc=btc_at(df.index[k]), **tags(k)); rows["hasard " + kind].append(ob)
         for s in detect_cross(df):
             add("croisement", s["conf"], s["entry"], s["stop"])
         for s in detect_cloud(df):
@@ -516,6 +577,11 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7):
         res["hasard " + k + " · BTC haussier"] = summ(hz[hz.btc == True]) if "btc" in hz else {}
         if "volume x" in sg:
             res[k + " · volume fort"] = summ(sg[sg["volume x"] >= 2])
+        for t in TRENDS:
+            c = "T " + t
+            if c in sg:
+                res[k + " · " + t] = summ(sg[sg[c] == True])
+                res["hasard " + k + " · " + t] = summ(hz[hz[c] == True]) if c in hz else {}
     res["cas"] = pd.DataFrame([dict(o, setup=k) for k in KINDS for o in rows[k]])
     res.update(tf=tf, days=days, n=len(D))
     return res
