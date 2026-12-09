@@ -83,7 +83,6 @@ def walk(df, lg, bar_min, H):
     """Rejoue une zone sur la petite unité. Renvoie les trades (limite 0,618 et déclencheur) et l'état de la zone."""
     hi, lo, cl = (df[c].to_numpy() for c in ("high", "low", "close"))
     e20, e50, A = df.EMA20.to_numpy(), df.EMA50.to_numpy(), df.ATR.to_numpy()
-    step = pd.Timedelta(minutes=bar_min)
     lev, Hh = lg["lev"], lg["high"]
     j0 = df.index.searchsorted(lg["known"]); j1 = min(len(df), df.index.searchsorted(lg["until"]))
     trades, touched, tmin, lim, trig, state = [], False, np.inf, False, False, "active"

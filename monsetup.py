@@ -902,7 +902,6 @@ def summary_text(V):
         d = s.get("diag"); BA = "baisse d'abord %"
         if d: out.append(f"diag : R1 +{f(d['dist R1 %'], '.1f')}% / stop -{f(d['dist stop %'], '.1f')}% · R1 avant stop {f(d['R1 avant stop %'], '.0f')}% · "
                          f"baisse {f(d[BA], '.1f')}% · hausse max +{f(d['hausse max %'], '.1f')}%")
-        rk = RK.get(k, "R moyen 2 temps")
         for t in subs:
             s2, h2 = V.get(f"{k} · {t}") or {}, V.get(f"hasard {k} · {t}") or b
             if s2: out.append(f"  {t} : {s2['cas']} cas · 1R {f(s2['1R avant stop %'], '.0f')}% (hasard {f(h2.get('1R avant stop %'), '.0f')}%) · "

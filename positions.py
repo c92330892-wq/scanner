@@ -305,15 +305,19 @@ def since_low(TL, D, look=24):
     g = D.get("gate")
     if g is not None and {"long_liq_usd", "short_liq_usd"} <= set(g.columns):
         y = g[g.index > t0]; M["liq shorts $"], M["liq longs $"] = y.short_liq_usd.sum(), y.long_liq_usd.sum()
-    if TL is not None and "prime KR %" in TL and TL["prime KR %"].notna().sum() >= 2:
-        M["prime KR"] = (TL["prime KR %"].dropna().iat[0], TL["prime KR %"].dropna().iat[-1])
+    if D.get("up") is not None and D.get("up_usdt") is not None:
+        # prime au plus bas puis maintenant (même convention que le tableau heure par heure : bougies indexées par leur début)
+        kr = (D["up"].close / D["up_usdt"].close.reindex(D["up"].index, method="ffill") / s.close.reindex(D["up"].index) - 1) * 100
+        kr = kr[kr.index >= t0].dropna()
+        if len(kr) >= 2: M["prime KR"] = (kr.iat[0], kr.iat[-1])
     # lecture
     L = [f"Depuis le plus bas ({M['depuis']}, il y a {h} h) : prix {M['prix %']:+.1f} %"]
     doi = M.get("OI %"); ns, nf = M.get("net spot $"), M.get("net futures $")
     if doi is not None:
         L.append(f"open interest {doi:+.1f} % → " + ("des shorts se ferment (rachat de shorts)" if doi < -OI_FLAT and M["prix %"] > 0
                  else "de nouveaux longs à levier entrent" if doi > OI_FLAT and M["prix %"] > 0
-                 else "levier stable : le mouvement vient surtout du spot" if abs(doi) <= OI_FLAT else "nouveaux shorts"))
+                 else "levier stable : le mouvement vient surtout du spot" if abs(doi) <= OI_FLAT
+                 else "nouveaux shorts" if doi > 0 else "des longs sortent"))
     if ns is not None and nf is not None:
         L.append(f"achats nets (Binance + OKX) : spot {ns / 1e6:+.2f} M$ · futures {nf / 1e6:+.2f} M$ → "
                  + ("le **spot** pousse (vrais acheteurs)" if ns > 0 and ns >= abs(nf) * 0.5

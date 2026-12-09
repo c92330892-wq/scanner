@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features, perf
+import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features, perf, an):
+for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -513,16 +513,25 @@ with tab4:
         elif R:
             st.markdown("Aucun signal trouvé sur l'historique.")
     with st.container(border=True):
-        st.markdown("**🔬 Croisements : gagnants contre perdants**")
-        st.caption("Prend tous les signaux « EMA serrées + croisement » et cherche ce qui distingue ceux qui partent de ceux qui échouent : "
-                   "volume, volatilité, écart des EMA, heure, BTC, distance à la résistance… Chaque critère est coupé en 3 groupes "
-                   "(bas / moyen / haut) sur la 1re moitié de l'historique, puis vérifié sur la 2e moitié. 🟢 = même groupe gagnant "
-                   "sur les deux moitiés et positif. Résultat en R, sortie en 2 temps, frais compris.")
+        st.markdown("**🔬 Gagnants contre perdants**")
+        st.caption("Prend tous les signaux du setup choisi et cherche ce qui distingue ceux qui partent de ceux qui échouent : "
+                   "volume, volatilité, écart des EMA, heure, BTC, distance à la résistance… et, si tu coches « flux », ce que faisaient "
+                   "les acheteurs spot, les futures (positions ouvertes, long/short, liquidations, funding) et la Corée au moment du signal. "
+                   "Chaque critère est coupé en 3 groupes (bas / moyen / haut) sur la 1re moitié de l'historique, puis vérifié sur la 2e moitié. "
+                   "🟢 = même groupe gagnant sur les deux moitiés et positif. Résultat en R, frais compris "
+                   "(croisement : sortie en 2 temps ; double signal : sortie double).")
         f_tf = v_tf if v_tf in ("5m", "15m") else "15m"
+        fc1, fc2 = st.columns(2)
+        f_setup = fc1.radio("Setup", ["double", "croisement"], horizontal=True, key="f_setup",
+                            format_func=lambda k: {"double": "Double signal", "croisement": "Croisement"}[k])
+        f_flows = fc2.checkbox("Avec les flux (spot, futures, Corée) — plus lent", value=True, key="f_flows",
+                               help="Télécharge l'historique horaire Gate (futures) et Upbit (Corée). Données arrêtées avant chaque signal : "
+                                    "pas de triche. Si l'historique futures est court, seuls les signaux récents auront ces mesures.")
         if st.button(f"🔬 Chercher ce qui fait gagner ({TFN[f_tf]})", key="f_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
-                st.session_state.res_f = features.collect(v_n, f_tf, {"5m": 20, "15m": 60}[f_tf], lambda f, t: bar.progress(min(f, 1.0), t), only=v_only)
+                st.session_state.res_f = features.collect(v_n, f_tf, {"5m": 20, "15m": 60}[f_tf], lambda f, t: bar.progress(min(f, 1.0), t),
+                                                          only=v_only, setup=f_setup, with_flows=f_flows)
             except Exception as e:
                 st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
             bar.empty()
@@ -530,7 +539,7 @@ with tab4:
         if F_ and len(F_["cas"]):
             T_ = features.analyse(F_["cas"])
             if len(T_):
-                show = pd.DataFrame({"critère": T_["critère"], "v": T_["verdict"],
+                show = pd.DataFrame({"critère": T_["critère"], "v": T_["verdict"], "cas": T_["cas"],
                                      **{g: [f"{a_:+.2f} | {b_:+.2f}" for a_, b_ in zip(T_[f"{g} 1re"], T_[f"{g} 2e"])] for g in ("bas", "moyen", "haut")}})
                 st.dataframe(show, hide_index=True, width="stretch")
             C_ = features.combos(F_["cas"])
@@ -545,7 +554,10 @@ with tab4:
                                 f"résultat **{r['R']:+.2f} R** · hausse max 4 h +{r['hausse max 4 h %']:.1f} % · baisse max 4 h {r['baisse max 4 h %']:.1f} %")
                     st.caption(f"Entrée {fp(r['entrée'])} · stop {fp(r['stop'])} ({-r['risque %']:.1f} %) · volume ×{r['volume x']:.1f} · "
                                f"BTC 4 h {r['BTC 4 h %']:+.1f} % · RSI {r['RSI']:.0f} · 1re résistance +{r['1re résistance %']:.1f} % · "
-                               f"déjà monté +{r['déjà monté 4 h %']:.1f} % depuis le bas 4 h")
+                               f"déjà monté +{r['déjà monté 4 h %']:.1f} % depuis le bas 4 h"
+                               + "".join(f" · {lab_} {r[f_]:{fm_}} %" for f_, lab_, fm_ in (("spot net 1 h %", "spot net 1 h", "+.0f"),
+                                         ("OI 4 h %", "OI 4 h", "+.1f"), ("prime KR %", "prime KR", "+.1f"), ("funding %", "funding", "+.3f"))
+                                         if f_ in r and pd.notna(r[f_])))
                     ex_chart(r, F_["tf"], key=f"ex_{r['crypto']}_{r['date']:%m%d%H%M}")
         elif F_:
             st.markdown("Aucun signal sur l'historique.")
@@ -630,7 +642,6 @@ with tab4:
                     t = sg["diag par ratio"].rename(columns={"cas": "cas", "r1_avant_stop": "atteinte %", "R_net": "R net"})
                     t.index.name = "gain/risque"; t["atteinte %"] = t["atteinte %"].round(0)
                     st.dataframe(t, width="stretch")
-                rk = monsetup.RK.get(kind, "R moyen 2 temps")
                 F = []
                 for sub, txt in (("", "aucun"), (" · BTC haussier", "BTC haussier"), (" · SMA50 4h", "SMA50 4h"), (" · SMA50 1j", "SMA50 1j"),
                                  (" · structure 4h", "structure 4h"), (" · tout haussier", "tout haussier"), (" · volume fort", "volume ≥ 2×")):

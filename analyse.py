@@ -96,7 +96,8 @@ def analyse(sym, with_pos=True):
     rel = {}
     if c is not None and len(c) > 97 and len(m15) > 97:
         for h, n in (("4 h", 16), ("24 h", 96)):
-            rel[h] = ((price / m15.close.iat[-n - 1] - 1) * 100, (c.iat[-1] / c.iat[-n - 1] - 1) * 100)
+            # mêmes bougies clôturées des deux côtés : la comparaison porte exactement sur la même fenêtre
+            rel[h] = ((m15.close.iat[-1] / m15.close.iat[-n - 1] - 1) * 100, (c.iat[-1] / c.iat[-n - 1] - 1) * 100)
     if "24 h" in rel:
         a, b = rel["24 h"]
         if a - b <= -5: cons.append(f"plus faible que BTC (24 h : {a:+.1f} % contre {b:+.1f} %)")

@@ -168,8 +168,9 @@ def candles_binance(sym, tf, n=1000):
                                                          limit=min(n - len(rows), 1000), endTime=rows[0][0] - 1))
                 if not isinstance(k, list) or not k: break
                 rows = k + rows
-            rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7]] for x in rows]
-            return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd"])
+            # x[10] = achats au marché (taker buy) en USDT : sert à mesurer qui pousse le prix
+            rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7], x[10] if len(x) > 10 else "nan"] for x in rows]
+            return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd", "buy_usd"])
     return None
 
 
@@ -182,8 +183,8 @@ def candles_okx(sym, tf, n=1000):
         j, st = get_json("https://www.okx.com/api/v5/market/history-candles", dict(instId=inst, bar=bar, after=rows[-1][0], limit=100))
         if not j or not j.get("data"): break
         rows += j["data"]; time.sleep(0.12)
-    rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7]] for x in rows]
-    return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd"]).tail(n)
+    rows = [[x[0], x[1], x[2], x[3], x[4], x[5], x[7], "nan"] for x in rows]          # OKX ne donne pas les achats au marché
+    return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd", "buy_usd"]).tail(n)
 
 
 def candles(sym, tf, n=1000, source="binance"):

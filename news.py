@@ -1,6 +1,5 @@
 """Actualités (Google News, sans clé) : ton, unlocks, listings."""
 import html
-import re
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote

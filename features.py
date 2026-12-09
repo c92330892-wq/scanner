@@ -1,16 +1,18 @@
-"""Qu'est-ce qui distingue les croisements qui partent de ceux qui échouent ?
+"""Qu'est-ce qui distingue les signaux qui partent de ceux qui échouent ?
 
-Pour chaque signal « EMA serrées + croisement de l'EMA20 », on note ce qu'on savait au moment d'entrer (volume, volatilité,
-écart des EMA, heure, BTC, distance à la résistance…) et ce qui s'est passé ensuite (hausse max en 4 h, résultat de la
-sortie en 2 temps). Puis, critère par critère, on coupe les signaux en 3 groupes (bas / moyen / haut) et on compare.
+Pour chaque signal (« croisement » : EMA serrées + croisement de l'EMA20 ; « double » : croisement + clôture au-dessus
+des moyennes), on note ce qu'on savait au moment d'entrer (volume, volatilité,
+écart des EMA, heure, BTC, distance à la résistance… et, en option, les flux : achats spot, futures, Corée — voir flows.py)
+et ce qui s'est passé ensuite (hausse max en 4 h, résultat de la sortie du setup). Puis, critère par critère, on coupe les signaux en 3 groupes (bas / moyen / haut) et on compare.
 Pour ne pas se faire piéger par le hasard, on le fait séparément sur la 1re et la 2e moitié de l'historique :
 un critère n'est retenu que s'il donne le même résultat sur les deux moitiés.
 """
 import numpy as np
 import pandas as pd
 
+import flows
 import setups
-from monsetup import detect_cross, two_step, target, resistances
+from monsetup import detect_cross, detect_double, double_line, double_exit, two_step, target, resistances
 
 FEATS = {
     "volume x": "volume de la bougie du croisement / volume normal (médiane 50 bougies)",
@@ -29,7 +31,17 @@ FEATS = {
 }
 
 
-def collect(top_n=100, tf="5m", days=20, progress=None, only=None):
+SETUP_NAME = {"croisement": "croisement (sortie en 2 temps)", "double": "double signal (sortie double)"}
+
+
+def all_feats(x):
+    """Critères présents dans le tableau des cas (ceux des flux seulement s'ils ont été mesurés)."""
+    return [f for f in list(FEATS) + list(flows.FLOW_FEATS) if f in x]
+
+
+def collect(top_n=100, tf="5m", days=20, progress=None, only=None, setup="croisement", with_flows=False):
+    """Rejoue le setup (« croisement » ou « double ») et mesure chaque signal. with_flows : ajoute les flux
+    (spot, futures, Corée) connus au moment du signal (plus lent : historique Gate et Upbit à télécharger)."""
     import data
     say = progress or (lambda *a: None)
     bar_min = data.TF_MIN[tf]; bpd = 1440 // bar_min; H = 2 * bpd; h4 = 240 // bar_min
@@ -38,7 +50,12 @@ def collect(top_n=100, tf="5m", days=20, progress=None, only=None):
     syms = U.crypto.tolist()
     if "BTC" not in syms: syms.append("BTC")
     D = data.many_candles(syms, tf, days * bpd + 300 + H, _src,
-                          progress=lambda i, k: say(0.05 + 0.85 * i / k, f"Historique {i}/{k}"))
+                          progress=lambda i, k: say(0.05 + (0.55 if with_flows else 0.85) * i / k, f"Historique {i}/{k}"))
+    FL = {}
+    if with_flows:
+        t0 = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days + 3)
+        FL = flows.fetch_all([s for s in D if s != "BTC" or "BTC" in U.crypto.values], t0,
+                             progress=lambda i, k: say(0.6 + 0.3 * i / k, f"Flux futures / Corée {i}/{k}"))
     say(0.92, "Mesure des signaux…")
     btc = D.get("BTC", (None,))[0]
     btc_c = btc.close if btc is not None else None
@@ -51,20 +68,28 @@ def collect(top_n=100, tf="5m", days=20, progress=None, only=None):
         vusd = df["vol_usd"].to_numpy() if "vol_usd" in df else vol * cl
         E = {p: df[f"EMA{p}"].to_numpy() for p in (20, 200)}
         start = len(df) - days * bpd - H
-        for s in detect_cross(df):
+        if setup == "double":
+            sigs = detect_double(df); d20, d50, dlow = double_line(df)
+        else:
+            sigs = detect_cross(df)
+        close_h = pd.Series(cl, index=df.index + pd.Timedelta(minutes=bar_min))
+        F = dict(FL.get(sym) or {}, _usdt=FL.get("_usdt")) if with_flows else None
+        for s in sigs:
             k, e, stop = s["conf"], s["entry"], s["stop"]
             if k < start or k + H > len(df) - 1 or k < 300: continue
-            t1, _ = target(df.iloc[:k + 1], e, stop, bar_min, "1re")
-            rr = two_step(hi, lo, cl, e20, k, e, stop, t1, H)
+            if setup == "double":
+                rr = double_exit(lo, cl, d20, d50, dlow, k, e, stop, H)
+            else:
+                t1, _ = target(df.iloc[:k + 1], e, stop, bar_min, "1re")
+                rr = two_step(hi, lo, cl, e20, k, e, stop, t1, H)
             if not rr: continue
             med = np.median(vol[k - 50:k])
             rs = [v for v, _ in resistances(df.iloc[:k + 1], e, bar_min) if v > e * 1.003]
-            b = None
+            b = np.nan
             if btc_c is not None:
                 t = df.index[k]
                 i = btc_c.index.searchsorted(t, side="right") - 1
                 if i - h4 >= 0: b = (btc_c.iat[i] / btc_c.iat[i - h4] - 1) * 100
-            seg = slice(s["c0"], k + 1)
             w = df[["open", "high", "low", "close", "EMA20", "EMA50", "EMA100", "EMA200"]].iloc[max(0, k - 500):k + 1 + h4 * 3]
             rows.append({"_win": w, "stop": stop, "entrée": e,
                 "crypto": sym, "date": df.index[k], "R": rr[0], "gagné": rr[0] > 0,
@@ -84,13 +109,14 @@ def collect(top_n=100, tf="5m", days=20, progress=None, only=None):
                 "heure (UTC)": df.index[k].hour,
                 "déjà monté 4 h %": (e / lo[k - h4:k + 1].min() - 1) * 100,
                 "déjà monté (ATR)": (e - lo[k - h4:k + 1].min()) / A[k],
+                **(flows.at_signal(F, df, k, bar_min, close_h) if with_flows else {}),
             })
     say(1.0, "Terminé")
     x = pd.DataFrame(rows)
     if len(x):
         x = x.sort_values("date")
         x["moitié"] = np.where(x.date < x.date.iloc[len(x) // 2], "1re", "2e")
-    return dict(tf=tf, days=days, n=len(D), cas=x)
+    return dict(tf=tf, days=days, n=len(D), cas=x, setup=setup, flows=with_flows)
 
 
 def examples(x, kind="ratés", n=5):
@@ -104,20 +130,22 @@ def analyse(x, min_gap=0.2):
     """Pour chaque critère : 3 groupes (tiers) fixés sur la 1re moitié, résultats sur chaque moitié."""
     out = []
     if len(x) < 60: return pd.DataFrame()
-    a, b = x[x.moitié == "1re"], x[x.moitié == "2e"]
-    for f in FEATS:
-        y = a[f].dropna()
+    for f in all_feats(x):
+        z = x.dropna(subset=[f]).sort_values("date")       # moitiés recalculées sur les cas où le critère est connu
+        if len(z) < 60: continue
+        half = z.date < z.date.iloc[len(z) // 2]
+        a, b = z[half], z[~half]
+        y = a[f]
         if y.nunique() < 3: continue
         q1, q2 = np.quantile(y, [1 / 3, 2 / 3])
         if q1 == q2: continue
         cut = lambda v: np.where(v <= q1, "bas", np.where(v <= q2, "moyen", "haut"))
         res = {}
-        for lab, z in (("1re", a), ("2e", b)):
-            z = z.dropna(subset=[f])
-            g = z.groupby(cut(z[f])).R.agg(["mean", "size", "std"])
+        for lab, w in (("1re", a), ("2e", b)):
+            g = w.groupby(cut(w[f])).R.agg(["mean", "size", "std"])
             res[lab] = g
         def get(lab, grp, col): return res[lab][col].get(grp, np.nan)
-        r = {"critère": f, "seuils": f"≤ {q1:.3g} | ≤ {q2:.3g} | >"}
+        r = {"critère": f, "seuils": f"≤ {q1:.3g} | ≤ {q2:.3g} | >", "cas": len(z)}
         for grp in ("bas", "moyen", "haut"):
             r[f"{grp} 1re"] = round(get("1re", grp, "mean"), 2)
             r[f"{grp} 2e"] = round(get("2e", grp, "mean"), 2)
@@ -137,6 +165,7 @@ def analyse(x, min_gap=0.2):
         r["écart"] = round(np.nanmin([gap1, gap2]), 2)
         out.append(r)
     t = pd.DataFrame(out)
+    if not len(t): return t
     t["_r"] = t.verdict.str[0].map({"🟢": 0, "🟡": 1}).fillna(2)
     return t.sort_values(["_r", "écart"], ascending=[True, False]).drop(columns="_r")
 
@@ -173,13 +202,16 @@ def text(V):
     if not len(x): return "Aucun signal."
     t = analyse(x)
     g = x.gagné.mean() * 100
-    lines = [f"Gagnants vs perdants · croisement {V['tf']} · {V['days']} j · {V['n']} cryptos · {len(x)} signaux · {g:.0f} % gagnants · R moyen {x.R.mean():+.2f}",
+    lines = [f"Gagnants vs perdants · {SETUP_NAME.get(V.get('setup', 'croisement'))} · {V['tf']} · {V['days']} j · {V['n']} cryptos · {len(x)} signaux · {g:.0f} % gagnants · R moyen {x.R.mean():+.2f}",
              f"Après le signal (médianes) : hausse max 4 h +{x['hausse max 4 h %'].median():.1f} % · baisse max 4 h {x['baisse max 4 h %'].median():.1f} % · risque {x['risque %'].median():.1f} %",
              "R moyen par groupe (bas/moyen/haut), 1re moitié | 2e moitié :"]
     for _, r in t.iterrows():
         lines.append(f"{r['verdict']} {r['critère']} [{r['seuils']}] : "
                      f"bas {r['bas 1re']:+.2f}|{r['bas 2e']:+.2f} (n{r['n bas']}) · moyen {r['moyen 1re']:+.2f}|{r['moyen 2e']:+.2f} (n{r['n moyen']}) · "
                      f"haut {r['haut 1re']:+.2f}|{r['haut 2e']:+.2f} (n{r['n haut']})")
+    if V.get("flows"):
+        cov = [f"{f} {x[f].notna().sum()}" for f in flows.FLOW_FEATS if f in x]
+        lines.append("Flux — nombre de signaux où la mesure existe (< 60 = trop peu pour conclure) : " + " · ".join(cov))
     c = combos(x)
     lines.append("Filtres (seuils fixés sur la 1re moitié) — R moyen 1re | 2e moitié :")
     for _, r in c.iterrows():
