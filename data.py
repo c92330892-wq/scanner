@@ -30,7 +30,8 @@ STOCKS = {"AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX
           "PANW", "ACN", "JNJ", "MRK", "PFE", "ABBV", "TMO", "COST", "BAC", "WFC", "CSCO", "TXN", "LIN", "APP", "SOFI",
           "RIVN", "LCID", "NIO", "CAT", "LMT", "RTX", "NOC", "OKLO", "IONQ", "RGTI", "QBTS", "HIMS", "CVNA", "ASTS",
           "RKLB", "SPOT", "DELL", "HPQ", "ANET", "MRVL", "KLAC", "LRCX", "AMAT", "SNPS", "CDNS", "BMNR", "SBET", "GLXY",
-          "CIFR", "IREN", "MARA", "RIOT", "CLSK", "HUT", "BITF", "WULF", "CORZ", "BTDR", "SBUX", "TGT", "ZM"}
+          "CIFR", "IREN", "MARA", "RIOT", "CLSK", "HUT", "BITF", "WULF", "CORZ", "BTDR", "SBUX", "TGT", "ZM",
+          "SNDK", "SKHY", "SOXL", "SOXS", "SPCX", "NBIS", "KORU", "EWY", "BNC", "MUB", "ANTB", "SNXX", "TQQQ", "SQQQ", "MU"}
 
 
 def is_stock(sym):
