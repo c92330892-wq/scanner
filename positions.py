@@ -316,7 +316,9 @@ def since_low(TL, D, look=24):
         L.append(f"achats nets (Binance + OKX) : spot {ns / 1e6:+.2f} M$ · futures {nf / 1e6:+.2f} M$ → "
                  + ("le **spot** pousse (vrais acheteurs)" if ns > 0 and ns >= abs(nf) * 0.5
                     else "ce sont les **futures** qui poussent" if nf > 0 and ns <= 0
-                    else "les deux poussent" if ns > 0 and nf > 0 else "pas d'achats nets : la hausse vient des vendeurs qui arrêtent"))
+                    else "les deux poussent" if ns > 0 and nf > 0
+                    else ("vendeurs au marché majoritaires malgré la hausse : ce sont des ordres d'achat limites qui absorbent "
+                          "(ou le prix suit BTC), pas des acheteurs pressés" if M["prix %"] > 0 else "les vendeurs pressés dominent")))
     if "liq shorts $" in M and M["liq shorts $"] + M["liq longs $"] > 0:
         L.append(f"liquidations Gate : shorts {M['liq shorts $'] / 1e3:.0f} k$ · longs {M['liq longs $'] / 1e3:.0f} k$"
                  + (" → shorts liquidés (squeeze)" if M["liq shorts $"] > 2 * M["liq longs $"] else ""))
