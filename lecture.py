@@ -6,8 +6,12 @@ def positions_pros_cons(R, rising=True):
     """R = mesures du module positions. rising : le prix monte-t-il (sert à lire l'open interest)."""
     pros, cons = [], []
     f = R.get("funding")
+    crowd = max([R.get(f"L/S {lab}") or 0 for lab in ("comptes Binance", "comptes OKX", "comptes Gate")] or [0])
     if f is not None:
-        if f < -0.01: pros.append(f"funding négatif ({f:+.3f} %) : shorts à racheter")
+        if f < -0.01 and crowd >= 1.5:
+            cons.append(f"bras de fer : petits comptes acheteurs (L/S {crowd:.2f}) contre gros vendeurs (funding {f:+.3f} %) : "
+                        "c'est souvent la foule qui se fait liquider")
+        elif f < -0.01: pros.append(f"funding négatif ({f:+.3f} %) : shorts à racheter")
         elif f > 0.05: cons.append(f"funding très élevé ({f:+.3f} %) : trop de longs, risque de purge")
         elif f > 0.03: cons.append(f"funding élevé ({f:+.3f} %)")
     dp, doi = R.get("prix 4h"), R.get("OI 4h")
@@ -15,6 +19,9 @@ def positions_pros_cons(R, rising=True):
         if dp > 0 and doi > 0: pros.append("hausse avec nouveaux acheteurs à levier (open interest en hausse)")
         elif dp > 0 and doi < 0: cons.append("hausse = rachat de shorts (fragile)")
         elif dp < 0 and doi > 0: pros.append("nouveaux shorts sous le prix : carburant de squeeze") if rising else cons.append("nouveaux shorts")
+    p1, o1 = R.get("prix 1h"), R.get("OI 1h")
+    if p1 is not None and o1 is not None and o1 >= 5 and p1 <= -1:
+        cons.append(f"dernière heure : levier {o1:+.0f} % et prix {p1:+.1f} % → acheteurs à levier piégés")
     r = R.get("futures/spot 24h")
     if r is not None:
         if r > 10: cons.append(f"futures = {r:.0f} × spot : mouvement de levier")

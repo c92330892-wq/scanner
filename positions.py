@@ -238,6 +238,8 @@ def analyse(sym):
         elif pk4 - pk > 0.7: V.append(f"La **demande coréenne retombe** (prime {pk4:+.1f} → {pk:+.1f} %) : le moteur s'éteint.")
     if not V: V.append("Pas assez de données pour conclure.")
     TL = timeline(D, price, oi, up_usd)
+    if TL is not None and len(TL) and {"prix %", "OI %"} <= set(TL.columns):
+        R["prix 1h"], R["OI 1h"] = TL["prix %"].iat[-1], TL["OI %"].iat[-1]
     mv = since_low(TL, D)
     return {"R": R, "facts": F, "verdict": V, "status": status, "D": D, "timeline": TL, "move": mv}
 
