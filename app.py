@@ -179,7 +179,7 @@ with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_sta
 MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
 ML = "ma liste"
 
-tab1, tab5, tab6, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "🏆 Perf", "🔊 Volume", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
+tab1, tab5, tab6, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "🏆 Perf", "💰 Market cap", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
 
 # ======================= SCANNER =======================
 with tab1:
@@ -703,49 +703,37 @@ with tab5:
                 st.code(perf.text(R, p_col, p_k, t0), language=None)
 
 
-# ======================= VOLUME =======================
+# ======================= MARKET CAP =======================
 with tab6:
-    st.markdown("### 🔊 Volume qui s'emballe")
-    st.caption("Volume échangé (en $) sur la dernière heure, 4 h et 24 h, comparé à la période juste avant : "
-               "**+200 %** = 3 fois plus de volume que l'heure (ou les 4 h, 24 h) d'avant. Avec la variation du prix sur la même durée.")
-    c1, c2, c3 = st.columns(3)
-    v_n2 = c1.selectbox("Cryptos", [100, 200, ML], index=1, key="vo_n", format_func=lambda v: v if v == ML else f"top {v}")
-    v_k2 = c2.selectbox("Combien", [10, 20, 30, 50], index=1, key="vo_k")
-    v_min = c3.selectbox("Volume mini", [0, 100_000, 500_000, 1_000_000], index=1, key="vo_min",
-                         format_func=lambda v: "aucun" if not v else perf._m(v), help="Écarte les cryptos qui échangent trop peu sur la période : leur % n'a pas de sens.")
-    if st.button("🔄 Classer", type="primary", key="vo_go", width="stretch"):
-        bar = st.progress(0.0, text="Lecture des volumes…")
+    st.markdown("### 💰 Classement par market cap")
+    st.caption("Les cryptos rangées par capitalisation (sans stablecoins ni tokens « emballés » comme WBTC ou stETH), "
+               "avec la variation du prix sur 1 h, 4 h et 24 h glissantes.")
+    c1, c2 = st.columns(2)
+    mc_n = c1.selectbox("Cryptos", [100, 200], index=0, key="mc_n", format_func=lambda v: f"top {v}")
+    mc_sort = c2.selectbox("Trier par", ["market cap", "1 h", "4 h", "24 h"], index=0, key="mc_sort")
+    if st.button("🔄 Classer", type="primary", key="mc_go", width="stretch"):
+        bar = st.progress(0.0, text="Market caps…")
         try:
-            st.session_state.res_p = perf.ranking(100 if v_n2 == ML else v_n2, MY if v_n2 == ML else None,
-                                                  progress=lambda i, n: bar.progress(i / n, text=f"Lecture des volumes… {i}/{n}"))
+            st.session_state.res_mc = perf.by_cap(mc_n, progress=lambda i, n: bar.progress(i / n, text=f"Variations… {i}/{n}"))
         except Exception as e:
-            st.error(str(e)); st.session_state.res_p = None
+            st.error(str(e)); st.session_state.res_mc = None
         bar.empty()
-    P = st.session_state.get("res_p")
-    if P and len(P[0]) and "vol 1 h %" in P[0]:
-        R, miss, src, t0 = P
+    MC = st.session_state.get("res_mc")
+    if MC:
+        M, src, t0 = MC
         age = (pd.Timestamp.now(tz="UTC") - t0).total_seconds() / 60
-        st.markdown(f"<span class='small'>{len(R)} cryptos · {t0.tz_convert(TZ):%H:%M} · source {src}"
+        st.markdown(f"<span class='small'>{len(M)} cryptos · {t0.tz_convert(TZ):%H:%M} · market cap {src}"
                     + (f" · il y a {age:.0f} min, relance pour mettre à jour" if age >= 5 else "") + "</span>", unsafe_allow_html=True)
-        vcol = st.radio("Période", list(perf.VOLS), index=0, horizontal=True, key="vo_col", format_func=lambda c: c.replace("vol ", ""))
-        k = vcol.replace("vol ", "")
-        T = perf.vtop(R, vcol, v_k2, v_min)
-        if not len(T):
-            st.info("Aucune crypto ne passe le volume minimum.")
-        else:
-            show = pd.DataFrame({"crypto": "https://www.tradingview.com/chart/?symbol=BINANCE:" + T.crypto + "USDT",
-                                 f"volume {k} %": T[vcol + " %"], f"volume {k} $": T[vcol + " $"],
-                                 f"prix {k} %": T[k], "prix 24 h %": T["24 h"]}, index=T.index)
-            if k == "24 h": show = show.drop(columns="prix 24 h %")
-            st.dataframe(show, width="stretch", column_config={
-                "crypto": st.column_config.LinkColumn("crypto", display_text=r"BINANCE:(.*)USDT"),
-                f"volume {k} %": st.column_config.NumberColumn(f"volume {k} %", format="%+.0f %%"),
-                f"volume {k} $": st.column_config.NumberColumn(f"volume {k} $", format="%.0f $"),
-                f"prix {k} %": st.column_config.NumberColumn(f"prix {k} %", format="%+.1f %%"),
-                "prix 24 h %": st.column_config.NumberColumn("prix 24 h %", format="%+.1f %%")})
-            st.caption("Un gros volume avec un prix qui monte = de vrais acheteurs. Un gros volume avec un prix qui baisse = des vendeurs pressés. "
-                       "Touche un nom pour ouvrir TradingView. Pas un conseil financier.")
-            with st.expander("📋 Texte à copier"):
-                st.code(perf.vtext(R, vcol, v_k2, v_min, t0), language=None)
-    elif P:
-        st.caption("Relance le classement : les volumes n'étaient pas encore calculés.")
+        up = {k: (M[k] > 0).mean() * 100 for k in perf.WINDOWS}
+        kv([(f"En hausse {k}", f"{v:.0f} %", f"{int((M[k] > 0).sum())}/{int(M[k].notna().sum())}") for k, v in up.items()])
+        V = M if mc_sort == "market cap" else M.sort_values(mc_sort, ascending=False, na_position="last")
+        show = pd.DataFrame({"rang": V.rang, "crypto": "https://www.tradingview.com/chart/?symbol=" + V.crypto + "USDT",
+                             "market cap": V["market cap $"] / 1e9, "1 h": V["1 h"], "4 h": V["4 h"], "24 h": V["24 h"]})
+        pc = {k: st.column_config.NumberColumn(k, format="%+.1f %%") for k in perf.WINDOWS}
+        st.dataframe(show, hide_index=True, width="stretch", height=min(35 * len(show) + 40, 900), column_config={
+            "crypto": st.column_config.LinkColumn("crypto", display_text=r"symbol=(.*)USDT"),
+            "rang": st.column_config.NumberColumn("#", format="%d"),
+            "market cap": st.column_config.NumberColumn("market cap", format="%.2f Md$"), **pc})
+        st.caption("Touche un nom pour ouvrir TradingView. « – » : crypto pas cotée sur Binance/OKX (pas de variation 4 h). Pas un conseil financier.")
+        with st.expander("📋 Texte à copier"):
+            st.code(perf.cap_text(V, t0), language=None)

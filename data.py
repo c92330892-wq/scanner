@@ -93,6 +93,41 @@ def universe(n=150):
     raise RuntimeError("Ni Binance ni OKX ne répondent : vérifie la connexion du serveur.")
 
 
+# ---------- capitalisation (CoinGecko, repli CoinPaprika : ni Binance ni OKX ne la donnent) ----------
+NOT_COIN = re.compile(r"wrapped|staked|bridged|restak|liquid stak|\bpeg|tokenized|xstock", re.I)
+
+
+def market_caps(n=200):
+    """Top n cryptos par capitalisation : rang, crypto, nom, prix, market cap $, var 1 h % et 24 h % (sans stablecoins
+    ni tokens « emballés » / stakés, qui doublonnent BTC, ETH…). Renvoie (DataFrame, source)."""
+    rows, src = [], None
+    for page in (1, 2) if n > 200 else (1,):
+        j, st = get_json("https://api.coingecko.com/api/v3/coins/markets",
+                         dict(vs_currency="usd", order="market_cap_desc", per_page=250, page=page,
+                              price_change_percentage="1h,24h"), timeout=20)
+        if not isinstance(j, list) or not j: break
+        src = "CoinGecko"
+        for x in j:
+            rows.append((x.get("market_cap_rank"), str(x.get("symbol", "")).upper(), x.get("name", ""), x.get("current_price"),
+                         x.get("market_cap"), x.get("price_change_percentage_1h_in_currency"),
+                         x.get("price_change_percentage_24h_in_currency", x.get("price_change_percentage_24h"))))
+    if not rows:
+        j, st = get_json("https://api.coinpaprika.com/v1/tickers", dict(quotes="USD"), timeout=25)
+        if isinstance(j, list) and j:
+            src = "CoinPaprika"
+            for x in sorted(j, key=lambda x: x.get("rank") or 10 ** 9)[:600]:
+                q = (x.get("quotes") or {}).get("USD") or {}
+                rows.append((x.get("rank"), str(x.get("symbol", "")).upper(), x.get("name", ""), q.get("price"),
+                             q.get("market_cap"), q.get("percent_change_1h"), q.get("percent_change_24h")))
+    if not rows:
+        raise RuntimeError("CoinGecko et CoinPaprika ne répondent pas : réessaie dans une minute.")
+    df = pd.DataFrame(rows, columns=["rang", "crypto", "nom", "prix", "market cap $", "1 h", "24 h"])
+    for c in ("rang", "prix", "market cap $", "1 h", "24 h"): df[c] = pd.to_numeric(df[c], errors="coerce")
+    df = df[(df["market cap $"] > 0) & ~df.crypto.map(excluded) & ~df.nom.fillna("").str.contains(NOT_COIN)]
+    df = df.sort_values("market cap $", ascending=False).drop_duplicates("crypto").head(n).reset_index(drop=True)
+    return df, src
+
+
 # ---------- bougies ----------
 ALIAS = {"ZCASH": "ZEC", "POLYGON": "POL", "MATIC": "POL", "BITCOIN": "BTC", "ETHEREUM": "ETH", "SOLANA": "SOL"}
 

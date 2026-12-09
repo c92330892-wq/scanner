@@ -92,3 +92,36 @@ def vtext(R, col, n=20, min_usd=0, now=None):
         L.append(f"{i:>2}. {r.crypto:<8} volume {k} {_m(r[col + ' $'])} ({r[col + ' %']:+.0f}%) · prix {k} {r[k]:+.1f}%"
                  + (f" · 24 h {r['24 h']:+.1f}%" if k != "24 h" and pd.notna(r["24 h"]) else ""))
     return "\n".join(L)
+
+
+def by_cap(n=200, progress=None):
+    """Classement par capitalisation, avec la variation du prix sur 1 h, 4 h et 24 h.
+    1 h / 4 h / 24 h viennent des bougies Binance (ou OKX) ; si la crypto n'y est pas cotée, 1 h et 24 h viennent de
+    CoinGecko et 4 h reste vide."""
+    M, src = data.market_caps(n)
+    C = data.many_candles(list(M.crypto), "5m", n=300, progress=progress)
+    now = pd.Timestamp.now(tz="UTC")
+    M["4 h"] = np.nan; M["données"] = src
+    for i, r in M.iterrows():
+        if r.crypto in C:
+            df, p = C[r.crypto]
+            if pd.notna(r.prix) and r.prix > 0 and abs(p / r.prix - 1) > 0.1: continue   # même ticker, autre token
+            ch = changes(df, p, now)
+            for k in WINDOWS:
+                if np.isfinite(ch[k]): M.at[i, k] = ch[k]
+            M.at[i, "données"] = "Binance/OKX"
+    M["rang"] = np.arange(1, len(M) + 1)
+    return M, src, now
+
+
+def _cap(v):
+    return f"{v / 1e9:.1f} Md$" if v >= 1e9 else f"{v / 1e6:.0f} M$"
+
+
+def cap_text(M, now=None):
+    t = (now or pd.Timestamp.now(tz="UTC")).tz_convert("Europe/Paris").strftime("%d/%m %H:%M")
+    f = lambda v: "–" if pd.isna(v) else f"{v:+.1f}%"
+    L = [f"Classement par market cap · {t} · {len(M)} cryptos"]
+    for _, r in M.iterrows():
+        L.append(f"{int(r.rang):>3}. {r.crypto:<7} {_cap(r['market cap $']):>9} · 1h {f(r['1 h'])} · 4h {f(r['4 h'])} · 24h {f(r['24 h'])}")
+    return "\n".join(L)
