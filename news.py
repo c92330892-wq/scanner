@@ -22,8 +22,18 @@ def tone(t):
     t = t.lower(); return max(-3, min(3, sum(w for k, w in {**POS, **NEG}.items() if k in t)))
 
 
+# tickers qui sont aussi des mots courants : nom du projet imposé (la recherche par ticker ramène autre chose)
+NAMES = {"AERO": "Aerodrome", "S": "Sonic", "ME": "Magic Eden", "MOVE": "Movement", "ONE": "Harmony", "GAS": "NeoGas",
+         "SUN": "Sun Token", "JOE": "Trader Joe", "DOG": "Dog Go to the Moon", "BOME": "Book of Meme", "IO": "io.net",
+         "HOME": "Defi App", "INIT": "Initia", "SENT": "Sentient", "TREE": "Treehouse", "NIL": "Nillion", "FF": "Falcon Finance",
+         "ZK": "ZKsync", "TIA": "Celestia", "HYPE": "Hyperliquid", "APE": "ApeCoin", "NEAR": "NEAR Protocol", "OP": "Optimism",
+         "ARB": "Arbitrum", "SAGA": "Saga", "EDEN": "OpenEden", "PORTAL": "Portal", "WIN": "WINkLink", "CAKE": "PancakeSwap"}
+CONTEXT = "(crypto OR token OR blockchain OR coin OR DeFi)"
+
+
 def coin_name(sym):
     """Nom complet via CoinGecko (pour éviter les homonymes : 'S', 'M', 'ME'…)."""
+    if sym.upper() in NAMES: return NAMES[sym.upper()]
     j, _ = get_json("https://api.coingecko.com/api/v3/search", dict(query=sym), timeout=10)
     if not j: return None
     c = [x for x in j.get("coins", []) if x.get("symbol", "").upper() == sym.upper()]
@@ -33,7 +43,9 @@ def coin_name(sym):
 
 def news(sym, name=None, days=7):
     """DataFrame date/titre/source/lien/ton + résumé (score, unlock, listing)."""
-    q = f'"{name}"' if name and len(name) > 2 else f"{sym} crypto"
+    name = NAMES.get(sym.upper(), name)
+    # toujours avec un mot du monde crypto : « Aero », « Sonic », « Portal »… ramènent sinon de l'aviation ou du jeu vidéo
+    q = (f'"{name}" {CONTEXT}' if name and len(name) > 2 else f'"{sym}" {CONTEXT}')
     items = []
     for hl, gl, ceid in (("fr", "FR", "FR:fr"), ("en-US", "US", "US:en")):
         url = f"https://news.google.com/rss/search?q={quote(q + f' when:{days}d')}&hl={hl}&gl={gl}&ceid={ceid}"
