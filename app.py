@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf
+import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, precurseurs
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, an):
+for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, precurseurs, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -721,6 +721,44 @@ with tab5:
                        "un stop lointain : regarde le graphique avant d'acheter. Pas un conseil financier.")
             with st.expander("📋 Texte à copier"):
                 st.code(perf.text(R, p_col, p_k, t0), language=None)
+
+    with st.container(border=True):
+        st.markdown("**🔍 Qu'est-ce qui annonçait la hausse ?**")
+        st.caption("Pour chaque crypto : la plus forte hausse des dernières 24 h (du plus bas au plus haut), les indicateurs qui se sont "
+                   "allumés avant ou au début (et quelle part de la hausse il restait à faire à ce moment-là), ce qui a prévenu de la rechute, "
+                   "et les flux (spot, futures, Corée) avant, au plus bas, après et au sommet. Le bilan dit quels signaux arrivent tôt "
+                   "chez le plus de cryptos.")
+        pc1, pc2 = st.columns([3, 1])
+        pr_l = pc1.text_input("Cryptos", value=precurseurs.DEFAULT, key="pr_l")
+        pr_tf = pc2.selectbox("Unité", ["5m", "15m"], index=0, format_func=TFN.get, key="pr_tf")
+        pr_fl = st.checkbox("Avec les flux futures / Corée (plus lent)", value=True, key="pr_fl")
+        if st.button("🔍 Chercher les signaux", key="pr_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_pr = precurseurs.run(data.parse_list(pr_l), pr_tf, pr_fl, lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.session_state.res_pr = None
+            bar.empty()
+        PR = st.session_state.get("res_pr")
+        if PR:
+            S_ = precurseurs.summary(PR)
+            if len(S_):
+                st.markdown("**Bilan** : signaux apparus tôt (avant le plus bas, ou avec au moins 75 % de la hausse encore à faire)")
+                st.dataframe(S_.rename(columns={"tôt": "tôt (cryptos)", "présent": "présent (cryptos)"}), hide_index=True, width="stretch",
+                             column_config={"hausse restante médiane %": st.column_config.NumberColumn(format="%.0f %%")})
+            for r in PR:
+                if "erreur" in r: st.warning(f"{r['crypto']} : {r['erreur']}"); continue
+                with st.expander(f"{r['crypto']} · {r['hausse %']:+.1f} % du {r['t bas'].tz_convert(TZ):%H:%M} au {r['t haut'].tz_convert(TZ):%H:%M}"
+                                 f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet"):
+                    for lab, T_ in (("Signaux haussiers", r["signaux"]), ("Après le sommet", r["alertes"])):
+                        if len(T_):
+                            st.markdown(f"**{lab}**")
+                            x_ = T_.copy(); x_["heure"] = x_.heure.dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M"); x_["prix"] = x_.prix.map(fp)
+                            st.dataframe(x_.round(1), hide_index=True, width="stretch")
+                    if r["flux"] is not None and len(r["flux"]):
+                        st.markdown("**Flux**")
+                        st.dataframe(r["flux"][[c for c in precurseurs.FL_SHOW if c in r["flux"]]].round(3), width="stretch")
+            st.code(precurseurs.text(PR), language=None)
 
 
 # ======================= MARKET CAP =======================
