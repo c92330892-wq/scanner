@@ -179,7 +179,7 @@ with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_sta
 MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
 ML = "ma liste"
 
-tab1, tab5, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "🏆 Perf", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
+tab1, tab5, tab6, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "🏆 Perf", "🔊 Volume", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
 
 # ======================= SCANNER =======================
 with tab1:
@@ -701,3 +701,51 @@ with tab5:
                        "un stop lointain : regarde le graphique avant d'acheter. Pas un conseil financier.")
             with st.expander("📋 Texte à copier"):
                 st.code(perf.text(R, p_col, p_k, t0), language=None)
+
+
+# ======================= VOLUME =======================
+with tab6:
+    st.markdown("### 🔊 Volume qui s'emballe")
+    st.caption("Volume échangé (en $) sur la dernière heure, 4 h et 24 h, comparé à la période juste avant : "
+               "**+200 %** = 3 fois plus de volume que l'heure (ou les 4 h, 24 h) d'avant. Avec la variation du prix sur la même durée.")
+    c1, c2, c3 = st.columns(3)
+    v_n2 = c1.selectbox("Cryptos", [100, 200, ML], index=1, key="vo_n", format_func=lambda v: v if v == ML else f"top {v}")
+    v_k2 = c2.selectbox("Combien", [10, 20, 30, 50], index=1, key="vo_k")
+    v_min = c3.selectbox("Volume mini", [0, 100_000, 500_000, 1_000_000], index=1, key="vo_min",
+                         format_func=lambda v: "aucun" if not v else perf._m(v), help="Écarte les cryptos qui échangent trop peu sur la période : leur % n'a pas de sens.")
+    if st.button("🔄 Classer", type="primary", key="vo_go", width="stretch"):
+        bar = st.progress(0.0, text="Lecture des volumes…")
+        try:
+            st.session_state.res_p = perf.ranking(100 if v_n2 == ML else v_n2, MY if v_n2 == ML else None,
+                                                  progress=lambda i, n: bar.progress(i / n, text=f"Lecture des volumes… {i}/{n}"))
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_p = None
+        bar.empty()
+    P = st.session_state.get("res_p")
+    if P and len(P[0]) and "vol 1 h %" in P[0]:
+        R, miss, src, t0 = P
+        age = (pd.Timestamp.now(tz="UTC") - t0).total_seconds() / 60
+        st.markdown(f"<span class='small'>{len(R)} cryptos · {t0.tz_convert(TZ):%H:%M} · source {src}"
+                    + (f" · il y a {age:.0f} min, relance pour mettre à jour" if age >= 5 else "") + "</span>", unsafe_allow_html=True)
+        vcol = st.radio("Période", list(perf.VOLS), index=0, horizontal=True, key="vo_col", format_func=lambda c: c.replace("vol ", ""))
+        k = vcol.replace("vol ", "")
+        T = perf.vtop(R, vcol, v_k2, v_min)
+        if not len(T):
+            st.info("Aucune crypto ne passe le volume minimum.")
+        else:
+            show = pd.DataFrame({"crypto": "https://www.tradingview.com/chart/?symbol=BINANCE:" + T.crypto + "USDT",
+                                 f"volume {k} %": T[vcol + " %"], f"volume {k} $": T[vcol + " $"],
+                                 f"prix {k} %": T[k], "prix 24 h %": T["24 h"]}, index=T.index)
+            if k == "24 h": show = show.drop(columns="prix 24 h %")
+            st.dataframe(show, width="stretch", column_config={
+                "crypto": st.column_config.LinkColumn("crypto", display_text=r"BINANCE:(.*)USDT"),
+                f"volume {k} %": st.column_config.NumberColumn(f"volume {k} %", format="%+.0f %%"),
+                f"volume {k} $": st.column_config.NumberColumn(f"volume {k} $", format="%.0f $"),
+                f"prix {k} %": st.column_config.NumberColumn(f"prix {k} %", format="%+.1f %%"),
+                "prix 24 h %": st.column_config.NumberColumn("prix 24 h %", format="%+.1f %%")})
+            st.caption("Un gros volume avec un prix qui monte = de vrais acheteurs. Un gros volume avec un prix qui baisse = des vendeurs pressés. "
+                       "Touche un nom pour ouvrir TradingView. Pas un conseil financier.")
+            with st.expander("📋 Texte à copier"):
+                st.code(perf.vtext(R, vcol, v_k2, v_min, t0), language=None)
+    elif P:
+        st.caption("Relance le classement : les volumes n'étaient pas encore calculés.")
