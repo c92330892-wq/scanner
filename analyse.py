@@ -97,6 +97,10 @@ def analyse(sym, with_pos=True):
     if c is not None and len(c) > 97 and len(m15) > 97:
         for h, n in (("4 h", 16), ("24 h", 96)):
             rel[h] = ((price / m15.close.iat[-n - 1] - 1) * 100, (c.iat[-1] / c.iat[-n - 1] - 1) * 100)
+    if "24 h" in rel:
+        a, b = rel["24 h"]
+        if a - b <= -5: cons.append(f"plus faible que BTC (24 h : {a:+.1f} % contre {b:+.1f} %)")
+        elif a - b >= 5: pros.append(f"plus fort que BTC (24 h : {a:+.1f} % contre {b:+.1f} %)")
     pp, pc = positions_pros_cons(pos["R"]); pros += pp; cons += pc
     npos, ncon = news_pros_cons(ns); pros += npos; cons += ncon
     sc = len(pros) - len(cons)

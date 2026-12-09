@@ -326,5 +326,11 @@ def since_low(TL, D, look=24):
         a, b = M["prime KR"]
         L.append(f"prime coréenne {a:+.2f} % → {b:+.2f} % → " + ("la Corée achète plus fort" if b - a > 0.5 else
                  "la Corée lâche" if a - b > 0.5 else "pas de changement côté Corée"))
+    if TL is not None and len(TL) and {"prix %", "OI %"} <= set(TL.columns):
+        r = TL.iloc[-1]; dp1, do1 = r["prix %"], r["OI %"]
+        if pd.notna(dp1) and pd.notna(do1) and abs(do1) >= OI_FLAT:
+            lab = ("nouveaux longs" if dp1 >= 0 and do1 > 0 else "rachat de shorts" if dp1 >= 0
+                   else "nouveaux shorts (ou longs piégés)" if do1 > 0 else "longs qui sortent")
+            L.append(f"dernière heure ({TL.index[-1]}, en cours) : prix {dp1:+.1f} % · open interest {do1:+.1f} % → **{lab}**")
     M["texte"] = L
     return M
