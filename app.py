@@ -630,9 +630,11 @@ with tab4:
                     hz = V.get("hasard " + kind + sub) or b
                     ok = s2.get("cas", 0) >= 15
                     F.append({"filtre": txt, "cas": s2["cas"], "1R %": round(s2["1R avant stop %"]) if ok else None,
-                              "hasard %": round(hz["1R avant stop %"]) if ok and hz else None, "R": round(s2.get(rk, np.nan), 2) if ok else None})
+                              "hasard %": round(hz["1R avant stop %"]) if ok and hz else None,
+                              "R 2 temps": round(s2.get("R moyen 2 temps", np.nan), 2) if ok else None,
+                              "R double": round(s2.get("R moyen double", np.nan), 2) if ok else None})
                 if len(F) > 1:
-                    st.markdown(f"🔎 **Filtres** (R = sortie { {'nuage': 'EMA20 sous EMA50', 'double': 'double (EMA20 < EMA50 + clôture dessous)'}.get(kind, 'en 2 temps') }, frais compris) :")
+                    st.markdown("🔎 **Filtres** (R par trade, frais compris : sortie en 2 temps / sortie double) :")
                     st.dataframe(pd.DataFrame(F).set_index("filtre"), width="stretch")
                 if sg:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),

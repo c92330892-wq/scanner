@@ -905,7 +905,8 @@ def summary_text(V):
         rk = RK.get(k, "R moyen 2 temps")
         for t in subs:
             s2, h2 = V.get(f"{k} · {t}") or {}, V.get(f"hasard {k} · {t}") or b
-            if s2: out.append(f"  {t} : {s2['cas']} cas · 1R {f(s2['1R avant stop %'], '.0f')}% (hasard {f(h2.get('1R avant stop %'), '.0f')}%) · R {f(s2.get(rk), '+.2f')}")
+            if s2: out.append(f"  {t} : {s2['cas']} cas · 1R {f(s2['1R avant stop %'], '.0f')}% (hasard {f(h2.get('1R avant stop %'), '.0f')}%) · "
+                              f"R 2temps {f(s2.get('R moyen 2 temps'), '+.2f')} · double {f(s2.get('R moyen double'), '+.2f')}")
     if len(V.get("cas", [])) and "setup" in V["cas"]:
         pc = per_coin(V["cas"])
         if len(pc):
