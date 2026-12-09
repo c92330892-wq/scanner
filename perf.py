@@ -102,6 +102,7 @@ def by_cap(n=200, progress=None):
     C = data.many_candles(list(M.crypto), "5m", n=300, progress=progress)
     now = pd.Timestamp.now(tz="UTC")
     M["4 h"] = np.nan; M["données"] = src
+    for k in WINDOWS: M[k] = M[k].astype(float)
     for i, r in M.iterrows():
         if r.crypto in C:
             df, p = C[r.crypto]
@@ -125,3 +126,30 @@ def cap_text(M, now=None):
     for _, r in M.iterrows():
         L.append(f"{int(r.rang):>3}. {r.crypto:<7} {_cap(r['market cap $']):>9} · 1h {f(r['1 h'])} · 4h {f(r['4 h'])} · 24h {f(r['24 h'])}")
     return "\n".join(L)
+
+
+# une crypto « sort du lot » si sa hausse est très au-dessus de celle des autres, sur la même durée
+STAND = {"1 h": 1.5, "4 h": 3.0, "24 h": 6.0}     # écart minimum à la médiane, en points de %
+Z_MIN = 3.0                                      # et au moins 3 « écarts typiques » au-dessus de la médiane
+
+
+def standouts(M):
+    """Cryptos qui font un push haussier nettement plus fort que le reste du classement (écart robuste à la médiane)."""
+    out = []
+    for k, gap in STAND.items():
+        x = M[k].dropna()
+        if len(x) < 15: continue
+        med = x.median(); mad = (x - med).abs().median() * 1.4826
+        if not mad > 0: continue
+        for i, v in x.items():
+            z = (v - med) / mad
+            if z >= Z_MIN and v - med >= gap:
+                out.append(dict(crypto=M.at[i, "crypto"], durée=k, hausse=v, médiane=med, z=z,
+                                rang=int(M.at[i, "rang"]), cap=M.at[i, "market cap $"]))
+    if not out: return pd.DataFrame()
+    D = pd.DataFrame(out).sort_values("z", ascending=False)
+    # une ligne par crypto : la durée où elle sort le plus du lot, et les autres durées en plus
+    g = D.groupby("crypto", sort=False)
+    best = g.head(1).copy()
+    best["aussi"] = [", ".join(d for d in D[D.crypto == c].durée if d != b) for c, b in zip(best.crypto, best.durée)]
+    return best.reset_index(drop=True)

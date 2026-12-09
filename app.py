@@ -170,6 +170,15 @@ def action_line(c):
     return f"👉 **{verb} au marché**, stop {fp(p['stop'])}, vendre la moitié à {fp(p['objectifs'][0])}."
 
 
+def _analyse_from(sym):
+    """Lance l'analyse d'une crypto depuis une autre page (le champ de l'onglet Analyse suit)."""
+    st.session_state.an_sym = sym; st.session_state.last_sym = sym; st.session_state.an_from_mc = sym
+    try:
+        st.session_state.res_an = an.analyse(sym)
+    except Exception as e:
+        st.session_state.res_an = None; st.session_state.an_err = f"{sym} : {e}"
+
+
 MY_DEFAULT = "NEAR, UNI, BCH, QNT, SOL, TAO, PLUME, ARB, AERO, ZEC"
 with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_state.get('my_list', MY_DEFAULT)))})"):
     st.text_input("Sépare par des virgules", value=MY_DEFAULT, key="my_list",
@@ -718,6 +727,8 @@ with tab6:
         except Exception as e:
             st.error(str(e)); st.session_state.res_mc = None
         bar.empty()
+    if st.session_state.get("an_err"):
+        st.error("Analyse impossible : " + st.session_state.pop("an_err"))
     MC = st.session_state.get("res_mc")
     if MC:
         M, src, t0 = MC
@@ -726,6 +737,28 @@ with tab6:
                     + (f" · il y a {age:.0f} min, relance pour mettre à jour" if age >= 5 else "") + "</span>", unsafe_allow_html=True)
         up = {k: (M[k] > 0).mean() * 100 for k in perf.WINDOWS}
         kv([(f"En hausse {k}", f"{v:.0f} %", f"{int((M[k] > 0).sum())}/{int(M[k].notna().sum())}") for k, v in up.items()])
+        SO = perf.standouts(M)
+        if len(SO):
+            st.markdown(f"**🚀 Sortent du lot** ({len(SO)}) : hausse très au-dessus des autres cryptos sur la même durée")
+            for _, r in SO.head(8).iterrows():
+                c1, c2 = st.columns([3, 1])
+                c1.markdown(f"**{tv(r.crypto)}** · {r.durée} **{r.hausse:+.1f} %** (les autres : {r.médiane:+.1f} %)"
+                            + (f" · aussi sur {r.aussi}" if r.aussi else "") + f" · #{r.rang}")
+                c2.button("📊 Analyser", key=f"mc_an_{r.crypto}", on_click=_analyse_from, args=(r.crypto,), width="stretch")
+        else:
+            st.caption("🚀 Aucune crypto ne sort vraiment du lot en ce moment : elles bougent toutes à peu près pareil.")
+        A2 = st.session_state.get("res_an")
+        if A2 and st.session_state.get("an_from_mc") == A2.get("crypto"):
+            with st.container(border=True):
+                st.markdown(f"#### 📊 {tv(A2['crypto'])} · {fp(A2['prix'])} · {A2['verdict']}")
+                why(A2["pros"], A2["cons"])
+                for pl in A2["plans"]:
+                    st.markdown(f"{pl['scénario']} : {pl['ordre']} à **{fp(pl['entrée'])}** · stop {fp(pl['stop'])} · objectif {fp(pl['objectif'])}")
+                mv = A2["pos"].get("move")
+                if mv: st.markdown("🔍 " + mv["texte"][-1] if len(mv["texte"]) > 1 else "🔍 " + mv["texte"][0])
+                st.caption("Tout le détail est dans l'onglet 📊 Analyse.")
+                with st.expander("📋 Texte à copier (tout le détail)"):
+                    st.code(an.text(A2), language=None)
         V = M if mc_sort == "market cap" else M.sort_values(mc_sort, ascending=False, na_position="last")
         show = pd.DataFrame({"rang": V.rang, "crypto": "https://www.tradingview.com/chart/?symbol=" + V.crypto + "USDT",
                              "market cap": V["market cap $"] / 1e9, "1 h": V["1 h"], "4 h": V["4 h"], "24 h": V["24 h"]})
