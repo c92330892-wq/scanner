@@ -237,4 +237,92 @@ def analyse(sym):
         if pk - pk4 > 0.7: V.append(f"La **Corée accélère** (prime {pk4:+.1f} → {pk:+.1f} %, Upbit = {R['part Upbit %']:.0f} % du spot) : moteur haussier.")
         elif pk4 - pk > 0.7: V.append(f"La **demande coréenne retombe** (prime {pk4:+.1f} → {pk:+.1f} %) : le moteur s'éteint.")
     if not V: V.append("Pas assez de données pour conclure.")
-    return {"R": R, "facts": F, "verdict": V, "status": status, "D": D}
+    TL = timeline(D, price, oi, up_usd)
+    mv = since_low(TL, D)
+    return {"R": R, "facts": F, "verdict": V, "status": status, "D": D, "timeline": TL, "move": mv}
+
+
+def _net(df):
+    """Achats nets au marché en $ (acheteurs agressifs − vendeurs agressifs), bougies Binance."""
+    return (2 * df.buy_usd - df.vol_usd) if df is not None else None
+
+
+def _net_okx(tk, kl):
+    """OKX : part nette des achats au marché × volume en $ de l'heure (indépendant de l'unité du flux OKX)."""
+    if tk is None or kl is None or not len(tk) or not len(kl): return None
+    tot = tk.buy + tk.sell
+    share = ((tk.buy - tk.sell) / tot.where(tot > 0)).reindex(kl.index)
+    return (share * kl.vol_usd).dropna()
+
+
+def nets(D):
+    """Achats nets en $ par heure : spot et futures, Binance + OKX (ce qui répond)."""
+    out = {}
+    for lab, parts in (("net spot $", (_net(D.get("bn_spot")), _net_okx(D.get("okx_tk_spot"), D.get("okx_spot")))),
+                       ("net futures $", (_net(D.get("bn_perp")), _net_okx(D.get("okx_tk_perp"), D.get("okx_perp"))))):
+        parts = [x for x in parts if x is not None and len(x)]
+        if parts: out[lab] = pd.concat(parts, axis=1).sum(axis=1, min_count=1)
+    return out
+
+
+def timeline(D, price, oi, up_usd, hours=12):
+    """Heure par heure : prix, open interest, achats nets spot / futures (Binance), volume Upbit, prime coréenne."""
+    if price is None or len(price) < 3: return None
+    idx = price.index[-(hours + 1):]
+    T = pd.DataFrame(index=idx)
+    T["prix"] = price.reindex(idx)
+    T["prix %"] = price.pct_change().reindex(idx) * 100
+    if oi is not None and len(oi) > 2:
+        o = oi.reindex(price.index, method="ffill")
+        T["OI %"] = o.pct_change().reindex(idx) * 100
+    for lab, n in nets(D).items(): T[lab] = n.reindex(idx)
+    if up_usd is not None:
+        T["Upbit $"] = up_usd.vol_usd.reindex(idx)
+        if D.get("up") is not None and D.get("up_usdt") is not None:
+            usd = D["up"].close / D["up_usdt"].close.reindex(D["up"].index, method="ffill")
+            T["prime KR %"] = (usd.reindex(idx) / T.prix - 1) * 100
+    T = T.iloc[1:]
+    T.index = T.index.tz_convert("Europe/Paris").strftime("%d/%m %Hh")
+    return T
+
+
+def since_low(TL, D, look=24):
+    """Depuis le plus bas des 24 dernières heures : qui a fait monter le prix ?"""
+    s = D.get("bn_spot") if D.get("bn_spot") is not None else D.get("okx_spot")
+    if s is None or len(s) < 6: return None
+    x = s.close.iloc[-look:]
+    i = x.values.argmin()
+    if i >= len(x) - 1: return {"texte": ["Le prix est sur son plus bas des 24 h : pas encore de rebond à expliquer."]}
+    t0 = x.index[i]; h = len(x) - 1 - i
+    M = {"depuis": t0.tz_convert("Europe/Paris").strftime("%d/%m %Hh"), "heures": h, "prix %": (x.iat[-1] / x.iat[i] - 1) * 100}
+    oi = D.get("bn_oi") if D.get("bn_oi") is not None else D.get("okx_oi")
+    if oi is not None and len(oi):
+        a = oi[oi.index <= t0]
+        if len(a) and a.iat[-1]: M["OI %"] = (oi.iat[-1] / a.iat[-1] - 1) * 100
+    for lab, n in nets(D).items(): M[lab] = n[n.index > t0].sum()
+    g = D.get("gate")
+    if g is not None and {"long_liq_usd", "short_liq_usd"} <= set(g.columns):
+        y = g[g.index > t0]; M["liq shorts $"], M["liq longs $"] = y.short_liq_usd.sum(), y.long_liq_usd.sum()
+    if TL is not None and "prime KR %" in TL and TL["prime KR %"].notna().sum() >= 2:
+        M["prime KR"] = (TL["prime KR %"].dropna().iat[0], TL["prime KR %"].dropna().iat[-1])
+    # lecture
+    L = [f"Depuis le plus bas ({M['depuis']}, il y a {h} h) : prix {M['prix %']:+.1f} %"]
+    doi = M.get("OI %"); ns, nf = M.get("net spot $"), M.get("net futures $")
+    if doi is not None:
+        L.append(f"open interest {doi:+.1f} % → " + ("des shorts se ferment (rachat de shorts)" if doi < -OI_FLAT and M["prix %"] > 0
+                 else "de nouveaux longs à levier entrent" if doi > OI_FLAT and M["prix %"] > 0
+                 else "levier stable : le mouvement vient surtout du spot" if abs(doi) <= OI_FLAT else "nouveaux shorts"))
+    if ns is not None and nf is not None:
+        L.append(f"achats nets (Binance + OKX) : spot {ns / 1e6:+.2f} M$ · futures {nf / 1e6:+.2f} M$ → "
+                 + ("le **spot** pousse (vrais acheteurs)" if ns > 0 and ns >= abs(nf) * 0.5
+                    else "ce sont les **futures** qui poussent" if nf > 0 and ns <= 0
+                    else "les deux poussent" if ns > 0 and nf > 0 else "pas d'achats nets : la hausse vient des vendeurs qui arrêtent"))
+    if "liq shorts $" in M and M["liq shorts $"] + M["liq longs $"] > 0:
+        L.append(f"liquidations Gate : shorts {M['liq shorts $'] / 1e3:.0f} k$ · longs {M['liq longs $'] / 1e3:.0f} k$"
+                 + (" → shorts liquidés (squeeze)" if M["liq shorts $"] > 2 * M["liq longs $"] else ""))
+    if "prime KR" in M:
+        a, b = M["prime KR"]
+        L.append(f"prime coréenne {a:+.2f} % → {b:+.2f} % → " + ("la Corée achète plus fort" if b - a > 0.5 else
+                 "la Corée lâche" if a - b > 0.5 else "pas de changement côté Corée"))
+    M["texte"] = L
+    return M

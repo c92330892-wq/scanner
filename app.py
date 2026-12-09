@@ -365,7 +365,22 @@ with tab2:
             if A["proba"]:
                 st.dataframe(pd.DataFrame(A["proba"]).set_index("horizon").round(0).astype(int).astype(str) + " %", width="stretch")
             pos_flat(A["pos"])
+            mv = A["pos"].get("move")
+            if mv:
+                st.markdown("**🔍 Qui fait bouger le prix**")
+                for x in mv["texte"]: st.markdown("• " + x)
+            TL = A["pos"].get("timeline")
+            if TL is not None and len(TL):
+                st.markdown("**🕐 Heure par heure** (Binance + OKX · net = achats − ventes au marché)")
+                fmt = {c: st.column_config.NumberColumn(c, format="%+.1f %%") for c in ("prix %", "OI %")}
+                fmt.update({c: st.column_config.NumberColumn(c, format="%+.0f $") for c in ("net spot $", "net futures $")})
+                fmt["prime KR %"] = st.column_config.NumberColumn("prime KR %", format="%+.2f %%")
+                st.dataframe(TL.drop(columns="prix").iloc[::-1], width="stretch", column_config=fmt)
+            if A.get("rel"):
+                st.markdown("**💪 Force vs BTC** : " + " · ".join(f"{h} : {A['crypto']} {a:+.1f} % / BTC {b:+.1f} %" for h, (a, b) in A["rel"].items()))
             news_flat(A["news"], 10)
+        with st.expander("📋 Texte à copier (tout le détail)"):
+            st.code(an.text(A), language=None)
         with st.expander("📈 Graphique"):
             k = st.radio("Unité", list(A["T"]), index=list(A["T"]).index("H1") if "H1" in A["T"] else 0, horizontal=True)
             chart(A["T"][k], [(v, "support", "#16a34a") for v in A["supports"][:2]] + [(v, "résistance", "#dc2626") for v in A["résistances"][:2]], key="ch_an")

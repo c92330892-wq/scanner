@@ -93,13 +93,17 @@ def analyse(sym, with_pos=True):
         b24 = (c.iat[-1] / c.iat[-97] - 1) * 100
         if b24 >= 2: pros.append(f"BTC en hausse ({b24:+.1f} % 24 h)")
         elif b24 <= -2: cons.append(f"BTC en baisse ({b24:+.1f} % 24 h)")
+    rel = {}
+    if c is not None and len(c) > 97 and len(m15) > 97:
+        for h, n in (("4 h", 16), ("24 h", 96)):
+            rel[h] = ((price / m15.close.iat[-n - 1] - 1) * 100, (c.iat[-1] / c.iat[-n - 1] - 1) * 100)
     pp, pc = positions_pros_cons(pos["R"]); pros += pp; cons += pc
     npos, ncon = news_pros_cons(ns); pros += npos; cons += ncon
     sc = len(pros) - len(cons)
     verdict = "🟢 Plutôt favorable" if sc >= 2 else "🔴 Plutôt défavorable" if sc <= -2 else "⚪ Neutre : suivre les deux scénarios"
     return {"crypto": sym, "prix": price, "tableau": pd.DataFrame(rows), "supports": sup, "résistances": res,
             "plans": plans, "proba": proba, "pros": pros, "cons": cons, "verdict": verdict, "pos": pos,
-            "news": nw, "news_sum": ns, "T": T}
+            "news": nw, "news_sum": ns, "T": T, "rel": rel}
 
 
 def sortie(sym, entry, stop=None, hours_in=None, with_pos=True):
@@ -146,3 +150,53 @@ def sortie(sym, entry, stop=None, hours_in=None, with_pos=True):
     return {"crypto": sym, "prix": price, "entrée": entry, "stop": stop, "pnl %": pnl, "objectifs": tg[:3], "statut": status,
             "alertes": alerts, "points positifs": good, "actions": actions, "pos": pos, "news": nw, "T": T,
             "proba": setups.p_target_first(m15, price, nxt, stop) if price > stop and nxt else np.nan}
+
+
+def _plain(x):
+    return str(x).replace("**", "")
+
+
+def text(A, n_news=8):
+    """Toute l'analyse en texte à copier (pour la partager sans capture d'écran)."""
+    t = pd.Timestamp.now(tz="Europe/Paris").strftime("%d/%m %H:%M")
+    L = [f"ANALYSE {A['crypto']} · {fmt_price(A['prix'])} · {t}", A["verdict"]]
+    L += ["✅ " + p for p in A["pros"]] + ["⚠️ " + c for c in A["cons"]]
+    for p in A["plans"]:
+        L.append(f"{p['scénario']} : {p['ordre']} {fmt_price(p['entrée'])} · stop {fmt_price(p['stop'])} · objectif {fmt_price(p['objectif'])} "
+                 f"(gain/risque {p['gain/risque']:.1f})")
+    for r in A["proba"]:
+        k = [x for x in r if x != "horizon"][0]; L.append(f"🎲 {r['horizon']} : {r[k]:.0f} % de toucher {k}")
+    if A.get("rel"):
+        L.append("\nFORCE vs BTC : " + " · ".join(f"{h} {A['crypto']} {a:+.1f} % / BTC {b:+.1f} %" for h, (a, b) in A["rel"].items()))
+    L.append("\nUNITÉS")
+    for _, r in A["tableau"].iterrows():
+        L.append(f"{r['unité']} : {r['tendance']} · RSI {r['RSI']} · compression {r['compression EMA']} · div+ {r['divergence haussière']} · div- {r['divergence baissière']}")
+    L.append("Supports : " + (" · ".join(fmt_price(v) for v in A["supports"]) or "–"))
+    L.append("Résistances : " + (" · ".join(fmt_price(v) for v in A["résistances"]) or "–"))
+    P = A["pos"]
+    L.append("\nPOSITIONS")
+    L += [_plain(v) for v in P.get("verdict", [])] + [_plain(f) for f in P.get("facts", [])]
+    mv = P.get("move")
+    if mv:
+        L.append("\nQUI FAIT BOUGER LE PRIX")
+        L += [_plain(x) for x in mv["texte"]]
+    TL = P.get("timeline")
+    if TL is not None and len(TL):
+        L.append("\nHEURE PAR HEURE (Binance + OKX ; net = achats − ventes au marché, en k$)")
+        for h, r in TL.iterrows():
+            parts = [f"{r['prix %']:+.1f}%"]
+            if "OI %" in r and pd.notna(r["OI %"]): parts.append(f"OI {r['OI %']:+.1f}%")
+            if "net spot $" in r and pd.notna(r["net spot $"]): parts.append(f"spot {r['net spot $'] / 1e3:+.0f}k")
+            if "net futures $" in r and pd.notna(r["net futures $"]): parts.append(f"fut {r['net futures $'] / 1e3:+.0f}k")
+            if "Upbit $" in r and pd.notna(r["Upbit $"]): parts.append(f"Upbit {r['Upbit $'] / 1e3:.0f}k")
+            if "prime KR %" in r and pd.notna(r["prime KR %"]): parts.append(f"KR {r['prime KR %']:+.2f}%")
+            L.append(f"{h} {fmt_price(r['prix'])} · " + " · ".join(parts))
+    st_ = P.get("status") or {}
+    if st_: L.append(f"Sources : {sum(v == '✅' for v in st_.values())}/{len(st_)} ont répondu")
+    nw = A.get("news")
+    if nw is not None and len(nw):
+        L.append("\nACTUALITÉ")
+        for _, r in nw.head(n_news).iterrows():
+            d = r.date.tz_convert("Europe/Paris").strftime("%d/%m %H:%M") if pd.notna(r.date) else ""
+            L.append(f"{d} · {r.titre} · {r.source}")
+    return "\n".join(L)
