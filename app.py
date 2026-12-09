@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features
+import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features, perf
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features, an):
+for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, features, perf, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -179,7 +179,7 @@ with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_sta
 MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
 ML = "ma liste"
 
-tab1, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
+tab1, tab5, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "🏆 Perf", "📊 Analyse", "🚪 Sortie", "🧪 Vérifier"])
 
 # ======================= SCANNER =======================
 with tab1:
@@ -623,3 +623,47 @@ with tab4:
                 cas = V["cas"].sort_values("date", ascending=False).head(40).copy()
                 cas["date"] = cas.date.dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M")
                 st.dataframe(cas[["setup", "crypto", "date", "risque %", "à 24 h %", "1R avant stop"]].round(1), hide_index=True, width="stretch")
+
+
+# ======================= PERFORMANCES =======================
+with tab5:
+    st.markdown("### 🏆 Les plus fortes hausses")
+    st.caption("Variation entre le prix actuel et le prix d'il y a 1 h, 4 h et 24 h (glissant, pas depuis minuit). "
+               "Cryptos classées par volume 24 h sur Binance, sans stablecoins ni actions tokenisées.")
+    c1, c2 = st.columns(2)
+    p_n = c1.selectbox("Cryptos", [100, 200, ML], index=1, key="p_n", format_func=lambda v: v if v == ML else f"top {v}")
+    p_k = c2.selectbox("Combien en afficher", [10, 20, 30, 50], index=1, key="p_k")
+    if st.button("🔄 Classer", type="primary", key="p_go", width="stretch"):
+        bar = st.progress(0.0, text="Lecture des prix…")
+        try:
+            st.session_state.res_p = perf.ranking(100 if p_n == ML else p_n, MY if p_n == ML else None,
+                                                  progress=lambda i, n: bar.progress(i / n, text=f"Lecture des prix… {i}/{n}"))
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_p = None
+        bar.empty()
+    P = st.session_state.get("res_p")
+    if P:
+        R, miss, src, t0 = P
+        if not len(R):
+            st.warning("Aucune donnée reçue.")
+        else:
+            age = (pd.Timestamp.now(tz="UTC") - t0).total_seconds() / 60
+            st.markdown(f"<span class='small'>{len(R)} cryptos · {t0.tz_convert(TZ):%H:%M} · source {src}"
+                        + (f" · il y a {age:.0f} min, relance pour mettre à jour" if age >= 5 else "") + "</span>", unsafe_allow_html=True)
+            if miss: st.caption("Sans données : " + ", ".join(miss[:20]) + (" …" if len(miss) > 20 else ""))
+            up = {k: (R[k] > 0).mean() * 100 for k in perf.WINDOWS}
+            kv([(f"En hausse {k}", f"{v:.0f} %", f"{int((R[k] > 0).sum())}/{int(R[k].notna().sum())}") for k, v in up.items()])
+            p_col = st.radio("Classer sur", list(perf.WINDOWS), index=1, horizontal=True, key="p_col")
+            p_side = st.radio("Sens", ["🚀 Meilleures", "🔻 Pires"], horizontal=True, key="p_side")
+            T = perf.top(R, p_col, p_k, worst=p_side.startswith("🔻"))
+            show = T[["crypto", *perf.WINDOWS, "rang"]].copy()
+            show["prix"] = T.prix.map(fp)
+            pc = {k: st.column_config.NumberColumn(k, format="%+.1f %%") for k in perf.WINDOWS}
+            show["crypto"] = "https://www.tradingview.com/chart/?symbol=BINANCE:" + show.crypto + "USDT"
+            st.dataframe(show, width="stretch", column_config={
+                "crypto": st.column_config.LinkColumn("crypto", display_text=r"BINANCE:(.*)USDT"),
+                "rang": st.column_config.NumberColumn("rang volume", format="%d"), **pc})
+            st.caption("Touche un nom pour ouvrir le graphique TradingView. Une crypto qui a déjà fait +20 % en 4 h a souvent "
+                       "un stop lointain : regarde le graphique avant d'acheter. Pas un conseil financier.")
+            with st.expander("📋 Texte à copier"):
+                st.code(perf.text(R, p_col, p_k, t0), language=None)
