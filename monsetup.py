@@ -259,16 +259,16 @@ def scan(top_n=150, tf="5m", progress=None, setup="croisement", only=None, trend
     for sym, (df, price) in D.items():
         try:
             df = setups.enrich(df)
-            s = {"croisement": live_cross, "nuage": live_cloud}.get(setup, live)(df, price)
+            s = {"croisement": live_cross, "nuage": live_cloud, "double": live_double}.get(setup, live)(df, price)
             if s:
                 s["signal"] = s["entrée"]; s["entrée"] = max(price, s["entrée"])   # on achète au prix du moment
                 tg, src = target(df, s["entrée"], s["stop"], bar_min, "1re")
                 hits.append(dict(s, crypto=sym, prix=price, objectif=tg, objectif_type=src, df=df))
             else:
-                w = watch_cross(df, price) if setup in ("croisement", "nuage") else watch(df, price)
+                w = watch_cross(df, price) if setup in ("croisement", "nuage", "double") else watch(df, price)
                 if w: watch_list.append(dict(w, crypto=sym, prix=price, df=df))
-            if setup == "nuage":
-                x = exit_now(df)
+            if setup in ("nuage", "double"):
+                x = (exit_now if setup == "nuage" else exit_now_double)(df)
                 if x: exits.append(dict(x, crypto=sym, prix=price))
         except Exception as ex:
             errors.append(f"{sym} : {type(ex).__name__}")
@@ -422,6 +422,72 @@ def exit_now(df, recent=3, look=200):
     return None
 
 
+# ---------------- setup 4 : double signal ----------------
+# Entrée : l'EMA20 passe au-dessus des EMA 50 et 100 (après des EMA serrées) ET une bougie clôture au-dessus des EMA 20, 50 et 100.
+# Sortie : l'EMA20 est repassée sous l'EMA50 ET une bougie clôture sous les EMA 20 et 50. Stop de sécurité sous la zone serrée.
+DOUBLE = dict(OVER=(50, 100), CLOSE_OVER=(20, 50, 100), EXIT_UNDER=(20, 50), WIN=12)
+
+
+def detect_double(df):
+    cl, e20 = df.close.to_numpy(), df.EMA20.to_numpy()
+    top = ema_top(df, DOUBLE["OVER"])
+    above = np.max([df[f"EMA{p}"].to_numpy() for p in DOUBLE["CLOSE_OVER"]], axis=0)
+    n, out, last = len(df), [], -10 ** 9
+    for s in detect_cross(df, over=DOUBLE["OVER"]):
+        k0 = s["conf"]
+        for j in range(k0, min(n, k0 + DOUBLE["WIN"] + 1)):
+            if e20[j] <= top[j]: break                    # le croisement a échoué avant la confirmation
+            if cl[j] <= above[j]: continue                # la bougie doit clôturer au-dessus des moyennes
+            if j - last < X["COOLDOWN"] or s["stop"] >= cl[j]: break
+            out.append(dict(s, conf=j, croisement=k0, entry=cl[j])); last = j
+            break
+    return out
+
+
+def double_line(df):
+    """Seuil de sortie : la clôture doit passer sous la plus basse des EMA 20 et 50, et l'EMA20 sous l'EMA50."""
+    E = {p: df[f"EMA{p}"].to_numpy() for p in DOUBLE["EXIT_UNDER"]}
+    return E[20], E[50], np.min(list(E.values()), axis=0)
+
+
+def double_exit_bar(cl, e20, e50, low_ema, k):
+    return e20[k] < e50[k] and cl[k] < low_ema[k]
+
+
+def double_exit(lo, cl, e20, e50, low_ema, j, entry, stop, H):
+    """Sortie à la 1re clôture avec EMA20 < EMA50 et prix sous les deux ; stop de sécurité. En R, frais compris."""
+    R = entry - stop; end = min(len(cl) - 1, j + H)
+    if end <= j or R <= 0: return None
+    for k in range(j + 1, end + 1):
+        if lo[k] <= stop: return (stop - entry - FEE * entry) / R, k - j
+        if double_exit_bar(cl, e20, e50, low_ema, k): return (cl[k] - entry - FEE * entry) / R, k - j
+    return (cl[end] - entry - FEE * entry) / R, end - j
+
+
+def live_double(df, price, fresh=6):
+    n = len(df); e20, top = df.EMA20.to_numpy(), ema_top(df, DOUBLE["OVER"])
+    for s in reversed(detect_double(df)):
+        age = n - 1 - s["conf"]
+        if age > fresh: break
+        if e20[-1] > top[-1] and s["stop"] < price <= s["entry"] + P["MAX_CHASE_R"] * (s["entry"] - s["stop"]):
+            return dict(s, type="double", entrée=s["entry"], age=age)
+    return None
+
+
+def exit_now_double(df, recent=3, look=200):
+    """🔴 Sortie du double signal : un signal dans les `look` dernières bougies, et la sortie vient d'arriver."""
+    n = len(df); cl = df.close.to_numpy(); e20, e50, low_ema = double_line(df)
+    S = [s for s in detect_double(df) if s["conf"] >= n - look]
+    if not S: return None
+    s = S[-1]
+    for k in range(s["conf"] + 1, n):
+        if double_exit_bar(cl, e20, e50, low_ema, k):
+            if k >= n - recent:
+                return dict(entrée=s["entry"], sortie=cl[k], age=n - 1 - k, résultat=(cl[k] / s["entry"] - 1) * 100)
+            return None
+    return None
+
+
 # ---------------- filtres de tendance sur le token lui-même ----------------
 TRENDS = ("SMA50 4h", "SMA50 1j", "structure 4h", "tout haussier")
 
@@ -487,7 +553,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7, only=None):
     say(0.9, "Rejeu du setup…")
     rng = np.random.default_rng(seed)
     step = pd.Timedelta(minutes=bar_min)
-    KINDS = ("nuage", "croisement", "croisement serré", "2e creux", "tardive")
+    KINDS = ("double", "nuage", "croisement", "croisement serré", "2e creux", "tardive")
     rows = {k: [] for k in KINDS} | {"hasard " + k: [] for k in KINDS}
     # filtre BTC : BTC au-dessus de sa moyenne 50 jours (clôture de la veille, pour ne rien voir du futur)
     try:
@@ -504,7 +570,7 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7, only=None):
         if len(df) < 400: continue
         df = setups.enrich(df)
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
-        top = exit_line(df)
+        top = exit_line(df); d20, d50, dlow = double_line(df)
         TS = trend_series(H4.get(sym, (None,))[0], D1.get(sym, (None,))[0])
         def tags(i): return {"T " + k: v for k, v in trend_at(TS, df.index[i] + step).items()}
         vol = df["volume"].to_numpy() if "volume" in df else None
@@ -530,6 +596,8 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7, only=None):
             if rr: o["R 2 temps"], o["obj 2 temps atteint"] = rr
             rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
             if rr: o["R EMA20"], o["obj EMA20 atteint"], o["durée EMA20 h"] = rr[0], rr[0] > 0, rr[1] * bar_min / 60
+            rr = double_exit(lo, cl, d20, d50, dlow, j, e, stop, 5 * bpd)
+            if rr: o["R double"], o["obj double atteint"], o["durée double h"] = rr[0], rr[0] > 0, rr[1] * bar_min / 60
             rows[kind].append(o)
             for k in rng.integers(max(start, 300), len(df) - 2, 10):
                 ob = outcome(hi, lo, cl, k, cl[k], cl[k] * (1 - o["risque %"] / 100), H)
@@ -539,6 +607,8 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7, only=None):
             add("croisement", s["conf"], s["entry"], s["stop"])
         for s in detect_cloud(df):
             add("nuage", s["conf"], s["entry"], s["stop"])
+        for s in detect_double(df):
+            add("double", s["conf"], s["entry"], s["stop"])
         for s in detect_cross(df, "strict"):
             add("croisement serré", s["conf"], s["entry"], s["stop"])
         for s in detect(df):
@@ -550,7 +620,8 @@ def backtest(top_n=100, tf="5m", days=10, progress=None, seed=7, only=None):
         if not len(x): return {}
         extra = {}
         if "durée EMA20 h" in x: extra["durée EMA20 h"] = x["durée EMA20 h"].median()
-        for lab in ("FVG", "sommet", "2 temps", "EMA20"):
+        if "durée double h" in x: extra["durée double h"] = x["durée double h"].median()
+        for lab in ("FVG", "sommet", "2 temps", "EMA20", "double"):
             if f"R {lab}" in x:
                 extra[f"R moyen {lab}"] = x[f"R {lab}"].mean()
                 extra[f"objectif {lab} atteint %"] = x[f"obj {lab} atteint"].astype(float).mean() * 100
@@ -660,13 +731,15 @@ def select_coins(top_n=100, tf="1h", setup="croisement", progress=None, only=Non
         start = max(300, len(df) - days * bpd - H)
         cut = start + int((len(df) - H - start) * SEL["TRAIN"])
         TS = trend_series(H4.get(sym, (None,))[0], D1.get(sym, (None,))[0])
-        sigs = {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df); top = exit_line(df)
+        sigs = {"croisement": detect_cross, "nuage": detect_cloud, "double": detect_double}.get(setup, detect)(df); top = exit_line(df)
+        d20, d50, dlow = double_line(df)
         for s in sigs:
             j, e, stop = s["conf"], s["entry"], s["stop"]
             if j < start: continue
             if cut - H <= j < cut: continue                    # pas de trade à cheval sur les deux périodes
             if j + H > len(df) - 1: continue                   # seulement les trades au suivi complet (48 h)
             if setup == "nuage": rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
+            elif setup == "double": rr = double_exit(lo, cl, d20, d50, dlow, j, e, stop, 5 * bpd)
             else:
                 t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
                 rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
@@ -750,12 +823,13 @@ def follow_list(code, top_n=100, progress=None):
         df = setups.enrich(df)
         hi, lo, cl, e20 = (df[c].to_numpy() for c in ("high", "low", "close", "EMA20"))
         grp = "liste" if sym in F["cryptos"] else "autres"
-        top = exit_line(df)
-        for s in {"croisement": detect_cross, "nuage": detect_cloud}.get(setup, detect)(df):
+        top = exit_line(df); d20, d50, dlow = double_line(df)
+        for s in {"croisement": detect_cross, "nuage": detect_cloud, "double": detect_double}.get(setup, detect)(df):
             j, e, stop = s["conf"], s["entry"], s["stop"]
             if df.index[j] < since: continue
             if j + H > len(df) - 1: en_cours[grp] += 1; continue
             if setup == "nuage": rr = ema_exit(lo, cl, e20, top, j, e, stop, 5 * bpd)
+            elif setup == "double": rr = double_exit(lo, cl, d20, d50, dlow, j, e, stop, 5 * bpd)
             else:
                 t1, _ = target(df.iloc[:j + 1], e, stop, bar_min, "1re")
                 rr = two_step(hi, lo, cl, e20, j, e, stop, t1, H)
@@ -809,23 +883,26 @@ def per_coin(cas, setup="croisement"):
     return g.round(2).sort_values("R_total", ascending=False).rename(columns={"gagnés_1R": "1R avant stop %", "R_moyen": "R moyen", "R_total": "R total"})
 
 
+RK = {"nuage": "R moyen EMA20", "double": "R moyen double"}   # sortie propre à chaque setup
+
+
 def summary_text(V):
     """Tous les résultats de la vérification en quelques lignes de texte, à copier-coller."""
     f = lambda v, fmt: "-" if v is None or (isinstance(v, float) and np.isnan(v)) else format(v, fmt)
     out = [f"Vérif {V['tf']} · {V['days']} j · {V['n']} cryptos"]
     subs = ("BTC haussier", "SMA50 4h", "SMA50 1j", "structure 4h", "tout haussier", "volume fort")
-    for k in ("nuage", "croisement", "croisement serré", "2e creux", "tardive"):
+    for k in ("double", "nuage", "croisement", "croisement serré", "2e creux", "tardive"):
         s, b = V.get(k) or {}, V.get("hasard " + k) or {}
         if not s: out.append(f"\n[{k}] aucun cas"); continue
         out.append(f"\n[{k}] {s['cas']} cas · 1R {f(s['1R avant stop %'], '.0f')}% (hasard {f(b.get('1R avant stop %'), '.0f')}%) · "
                    f"stop {f(s['stop touché %'], '.0f')}% · 24h {f(s['moyenne à 24 h %'], '+.1f')}% (hasard {f(b.get('moyenne à 24 h %'), '+.1f')}%)")
         out.append("R : " + " · ".join(f"{lab} {f(s.get('R moyen ' + key), '+.2f')}" for lab, key in
-                                       (("2temps", "2 temps"), ("FVG", "FVG"), ("sommet", "sommet"), ("EMA20<50", "EMA20")))
-                   + f" · durée EMA {f(s.get('durée EMA20 h'), '.0f')}h")
+                                       (("2temps", "2 temps"), ("FVG", "FVG"), ("sommet", "sommet"), ("EMA20<50", "EMA20"), ("double", "double")))
+                   + f" · durée EMA {f(s.get('durée EMA20 h'), '.0f')}h · durée double {f(s.get('durée double h'), '.0f')}h")
         d = s.get("diag"); BA = "baisse d'abord %"
         if d: out.append(f"diag : R1 +{f(d['dist R1 %'], '.1f')}% / stop -{f(d['dist stop %'], '.1f')}% · R1 avant stop {f(d['R1 avant stop %'], '.0f')}% · "
                          f"baisse {f(d[BA], '.1f')}% · hausse max +{f(d['hausse max %'], '.1f')}%")
-        rk = "R moyen EMA20" if k == "nuage" else "R moyen 2 temps"
+        rk = RK.get(k, "R moyen 2 temps")
         for t in subs:
             s2, h2 = V.get(f"{k} · {t}") or {}, V.get(f"hasard {k} · {t}") or b
             if s2: out.append(f"  {t} : {s2['cas']} cas · 1R {f(s2['1R avant stop %'], '.0f')}% (hasard {f(h2.get('1R avant stop %'), '.0f')}%) · R {f(s2.get(rk), '+.2f')}")

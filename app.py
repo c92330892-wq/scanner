@@ -53,7 +53,7 @@ def chart(df, lines=(), n=160, title="", key=None):
 def setup_chart(h, title, key):
     """Ton setup tel que le code le voit : ligne rouge (creux du prix), verte (creux du RSI), orange (oblique du RSI cassée)."""
     from plotly.subplots import make_subplots
-    if h["type"] in ("croisement", "nuage"): return cross_chart(h, title, key)
+    if h["type"] in ("croisement", "nuage", "double"): return cross_chart(h, title, key)
     df = h["df"]; a, b, h1, k = h["a"], h["b"], h["h1"], h["brk"]
     i0 = max(0, min(a, h1) - 25); d = df.iloc[i0:]; x = d.index.tz_convert(TZ); X = lambda i: df.index[i].tz_convert(TZ)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32], vertical_spacing=0.03)
@@ -184,12 +184,16 @@ tab1, tab5, tab2, tab3, tab4 = st.tabs(["🔎 Scanner", "🏆 Perf", "📊 Analy
 # ======================= SCANNER =======================
 with tab1:
     st.markdown("### 🔎 Ton setup")
-    m_setup = st.radio("Setup", ["zones", "croisement", "nuage", "2e creux"], horizontal=True, key="m_setup",
-                       format_func={"zones": "Zones H1/H4", "nuage": "EMA + nuage", "croisement": "EMA serrées + croisement", "2e creux": "2e creux RSI"}.get)
+    m_setup = st.radio("Setup", ["double", "zones", "croisement", "nuage", "2e creux"], horizontal=True, key="m_setup",
+                       format_func={"double": "Double signal", "zones": "Zones H1/H4", "nuage": "EMA + nuage", "croisement": "EMA serrées + croisement", "2e creux": "2e creux RSI"}.get)
     if m_setup == "zones":
         st.caption("Après un pump (+8 % en H1, +15 % en H4), le prix revient sur le **0,5 – 0,618** de Fibonacci de la jambe "
                    "(souvent avec un FVG haussier) → quand l'**EMA20 repasse au-dessus de l'EMA50** dans ta petite unité, entrée. "
                    "Stop sous le plus bas atteint dans la zone, signal pris seulement si le 0,382 vaut au moins 1,5 fois le risque · moitié au 0,382 · reste au 0,236. Pas un conseil financier.")
+    elif m_setup == "double":
+        st.caption("**Entrée** : EMA serrées, puis l'EMA20 passe au-dessus des EMA 50 et 100 **et** une bougie **clôture au-dessus** des EMA 20, 50 et 100. "
+                   "**Sortie** : l'EMA20 repasse sous l'EMA50 **et** une bougie **clôture sous** les EMA 20 et 50. "
+                   "Stop de sécurité sous la zone serrée. Pas un conseil financier.")
     elif m_setup == "nuage":
         st.caption("EMA rangées 200 > 100 > 50 > 20 et **serrées** · l'EMA20 passe au-dessus des EMA 50 et 100 (pas besoin d'attendre la 200) **et** le prix "
                    "sort par le haut du nuage Ichimoku → entrée. **Sortie** quand l'EMA20 repasse sous l'EMA50. "
@@ -271,15 +275,21 @@ with tab1:
         for h in S["hits"]:
             e, stop, tg = h["entrée"], h["stop"], h["objectif"]
             with st.container(border=True):
-                titre = {"2e creux": "🟢 Entrer", "croisement": "🟢 Entrer · croisement", "nuage": "🟢 Entrer · EMA + nuage", "tardive": "🟢 Entrer · entrée tardive"}[h["type"]]
+                titre = {"2e creux": "🟢 Entrer", "croisement": "🟢 Entrer · croisement", "nuage": "🟢 Entrer · EMA + nuage", "double": "🟢 Entrer · double signal", "tardive": "🟢 Entrer · entrée tardive"}[h["type"]]
                 st.markdown(f"#### {tv(h['crypto'])} · {titre}")
                 quand = "à l'instant" if h["age"] == 0 else f"il y a {h['age']} bougie{'s' if h['age'] > 1 else ''} {lab}"
-                st.caption(("2e creux confirmé " if h["type"] == "2e creux" else "EMA20 passée au-dessus des EMA 50 et 100 " if h["type"] == "nuage"
+                st.caption(("2e creux confirmé " if h["type"] == "2e creux" else "EMA20 passée au-dessus des EMA 50 et 100 et clôture au-dessus des moyennes "
+                            if h["type"] == "double" else "EMA20 passée au-dessus des EMA 50 et 100 " if h["type"] == "nuage"
                             else "EMA20 passée au-dessus des EMA 50, 100 et 200 "
                             + ("après des EMA serrées " if h["type"] == "croisement" else "")
                             + ("et prix sorti du nuage " if h["type"] == "nuage" else ""))
                            + f"{quand} à {fp(h['signal'])} · RSI {h['rsi']}")
-                if h["type"] == "nuage":
+                if h["type"] == "double":
+                    kv([("Entrée", fp(e), ""), ("Stop sécurité", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
+                        ("Sortie", "EMA20 < EMA50", "+ clôture sous les deux")])
+                    st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop de sécurité {fp(stop)}. **Vendre tout** à la 1re clôture "
+                                "sous les EMA 20 et 50 une fois l'EMA20 repassée sous l'EMA50 (le scan te le signale dans 🔴 Sortir).")
+                elif h["type"] == "nuage":
                     kv([("Entrée", fp(e), ""), ("Stop sécurité", fp(stop), f"{(stop / e - 1) * 100:.1f} %"),
                         ("Sortie", "EMA20 < EMA50", "quand elle repasse dessous")])
                     st.markdown(f"👉 **Acheter au marché (≈ {fp(e)})**, stop de sécurité {fp(stop)}. **Vendre tout** à la 1re clôture "
@@ -298,14 +308,17 @@ with tab1:
                     setup_chart(h, lab, key=f"ch_scan_{h['crypto']}")
                     if h["type"] == "nuage": st.caption("Gris : EMA serrées · vert : nuage Ichimoku · ▲ : signal.")
                     elif h["type"] == "croisement": st.caption("Gris : EMA serrées · ▲ : l'EMA20 passe au-dessus des autres.")
+                    elif h["type"] == "double": st.caption("Gris : EMA serrées puis croisement · ▲ : 1re clôture au-dessus des EMA 20, 50 et 100.")
                     else: st.caption("Rouge : les deux creux du prix · verte : les creux du RSI · orange : l'oblique du RSI, jusqu'à sa cassure · ▲ : signal.")
         W = S.get("watch", [])
-        if W and S.get("setup") in ("croisement", "nuage"):
+        if W and S.get("setup") in ("croisement", "nuage", "double"):
             st.markdown(f"**🟡 À surveiller** ({len(W)}) : EMA rangées et serrées, l'EMA20 remonte. Le croisement n'a pas encore eu lieu.")
             for w in W[:12]:
                 with st.container(border=True):
                     st.markdown(f"**{tv(w['crypto'])}** · prix {fp(w['prix'])} · EMA du haut {fp(w['niveau'])} ({w['écart']:+.1f} %) · RSI {w['rsi']}")
                     st.markdown(("👉 Entrer seulement quand l'EMA20 passe au-dessus des EMA 50 et 100 et que le prix sort du nuage. " if S.get("setup") == "nuage"
+                                 else "👉 Entrer seulement quand l'EMA20 passe au-dessus des EMA 50 et 100 et qu'une bougie clôture au-dessus des EMA 20, 50 et 100. "
+                                 if S.get("setup") == "double"
                                  else "👉 Entrer seulement quand l'EMA20 passe au-dessus des EMA 50, 100 et 200. ") + f"Stop vers {fp(w['stop'])}.")
                     with st.expander("📈 Graphique"):
                         chart(w["df"], [(w["niveau"], "EMA du haut", "#f59e0b"), (w["stop"], "stop", "#991b1b")], n=150,
@@ -323,12 +336,13 @@ with tab1:
                               title=TFN[S['tf']], key=f"ch_w_{w['crypto']}")
         X_ = S.get("sorties", [])
         if X_:
-            st.markdown(f"**🔴 Sortir** ({len(X_)}) : l'EMA20 vient de repasser sous l'EMA50 après un signal EMA + nuage.")
+            st.markdown(f"**🔴 Sortir** ({len(X_)}) : " + ("l'EMA20 est sous l'EMA50 et une bougie vient de clôturer sous les deux, après un double signal."
+                        if S.get("setup") == "double" else "l'EMA20 vient de repasser sous l'EMA50 après un signal EMA + nuage."))
             for x in X_:
                 quand = "à l'instant" if x["age"] == 0 else f"il y a {x['age']} bougie(s)"
                 st.markdown(f"• **{tv(x['crypto'])}** · sortie à {fp(x['sortie'])} ({quand}) · "
                             f"signal d'entrée à {fp(x['entrée'])} → **{x['résultat']:+.1f} %**")
-        elif S.get("setup") == "nuage":
+        elif S.get("setup") in ("nuage", "double"):
             st.caption("🔴 Sortir : aucune crypto à vendre en ce moment (l'EMA20 n'a recroisé à la baisse sur aucun signal récent).")
         if S.get("erreurs"):
             st.caption(f"{len(S['erreurs'])} crypto(s) ignorée(s) (données incomplètes).")
@@ -432,11 +446,11 @@ with tab4:
     if v_only: st.caption(f"Tests sur ta liste seulement ({len(MY)} cryptos) : moins de signaux, donc des chiffres moins sûrs.")
     with st.container(border=True):
         st.markdown("**🎯 Les cryptos qui respectent le schéma**")
-        st.caption("Choisit les cryptos où « EMA serrées + croisement » a gagné (au moins 5 signaux, résultat moyen positif, "
+        st.caption("Choisit les cryptos où le setup choisi a gagné (au moins 5 signaux, résultat moyen positif, "
                    "frais compris) sur les 2/3 de l'historique, puis vérifie sur le dernier tiers, jamais regardé, si elles font "
                    "encore mieux que les autres. Historique : 30 j en M5, 90 j en M15, 180 j en H1, 540 j en H4.")
-        sel_setup = st.radio("Setup à tester", ["nuage", "croisement"], horizontal=True, key="sel_setup",
-                             format_func={"nuage": "EMA + nuage (sortie sous EMA50)", "croisement": "EMA serrées + croisement (sortie 2 temps)"}.get)
+        sel_setup = st.radio("Setup à tester", ["double", "nuage", "croisement"], horizontal=True, key="sel_setup",
+                             format_func={"double": "Double signal (sortie double)", "nuage": "EMA + nuage (sortie sous EMA50)", "croisement": "EMA serrées + croisement (sortie 2 temps)"}.get)
         if st.button("🎯 Trouver les cryptos qui marchent", key="sel_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
@@ -454,7 +468,7 @@ with tab4:
                 rows_.append({"filtre": f, "v": r["verdict"][:1], "choisies R": round(a["R"], 2), "autres R": round(b["R"], 2),
                               "trades": a["cas"], "liste": len(r.get("liste", []))})
             dc = R["début_contrôle"].tz_convert(TZ).strftime("%d/%m") if R.get("début_contrôle") is not None else "?"
-            st.markdown(f"Setup **{ {'nuage': 'EMA + nuage', 'croisement': 'EMA serrées + croisement'}[R['setup']] }** · {TFN[R['tf']]} · "
+            st.markdown(f"Setup **{ {'double': 'Double signal', 'nuage': 'EMA + nuage', 'croisement': 'EMA serrées + croisement'}[R['setup']] }** · {TFN[R['tf']]} · "
                         f"contrôle depuis le {dc}, frais compris. Une ligne par filtre de tendance (seuls les signaux pris quand le filtre "
                         "était haussier comptent) :")
             st.dataframe(pd.DataFrame(rows_).set_index("filtre"), width="stretch")
@@ -582,7 +596,8 @@ with tab4:
     V = st.session_state.get("res_v")
     if V and "croisement" in V:
         lab = TFN[V["tf"]]
-        for kind, name in (("nuage", "EMA 50/100 + sortie du nuage (sortie sous EMA50)"), ("croisement", "EMA serrées + croisement (≤ 3 ATR)"), ("croisement serré", "Très serrées + croisement (≤ 2 ATR)"),
+        for kind, name in (("double", "Double signal : croisement + clôture au-dessus des EMA (sortie : EMA20 < EMA50 + clôture dessous)"),
+                           ("nuage", "EMA 50/100 + sortie du nuage (sortie sous EMA50)"), ("croisement", "EMA serrées + croisement (≤ 3 ATR)"), ("croisement serré", "Très serrées + croisement (≤ 2 ATR)"),
                            ("2e creux", "Entrée au 2e creux"), ("tardive", "Entrée tardive (EMA20)")):
             if kind not in V: continue
             sg, b = V[kind], V["hasard " + kind]
@@ -592,10 +607,12 @@ with tab4:
                 if sg and "R moyen 2 temps" in sg:
                     ex = {"en 2 temps": sg["R moyen 2 temps"], "tout au FVG": sg["R moyen FVG"], "tout à l'ancien sommet": sg["R moyen sommet"]}
                     if "R moyen EMA20" in sg and kind != "2e creux": ex["EMA20 sous EMA50"] = sg["R moyen EMA20"]
+                    if "R moyen double" in sg and kind != "2e creux": ex["double sortie"] = sg["R moyen double"]
                     best = max(ex, key=ex.get); gap = ex[best] - sorted(ex.values())[-2]
                     st.markdown("🎯 Sorties, **frais compris** : " + " · ".join(f"{k} **{v:+.2f} R**" for k, v in ex.items())
                                 + (f" → meilleure : **{best}**" if gap >= 0.15 else " → pas de vraie différence"))
-                    if "durée EMA20 h" in sg: st.caption(f"Sortie quand l'EMA20 passe sous l'EMA50 : position gardée {sg['durée EMA20 h']:.0f} h en médiane.")
+                    if "durée EMA20 h" in sg: st.caption(f"Sortie quand l'EMA20 passe sous l'EMA50 : position gardée {sg['durée EMA20 h']:.0f} h en médiane."
+                                                         + (f" Double sortie : {sg['durée double h']:.0f} h." if "durée double h" in sg else ""))
                 if sg and "diag" in sg:
                     dg = sg["diag"]; BAISSE = "baisse d'abord %"
                     st.markdown(f"📏 **1re résistance** à **+{dg['dist R1 %']:.1f} %** pour un **stop à −{dg['dist stop %']:.1f} %** (médianes). "
@@ -604,7 +621,7 @@ with tab4:
                     t = sg["diag par ratio"].rename(columns={"cas": "cas", "r1_avant_stop": "atteinte %", "R_net": "R net"})
                     t.index.name = "gain/risque"; t["atteinte %"] = t["atteinte %"].round(0)
                     st.dataframe(t, width="stretch")
-                rk = "R moyen EMA20" if kind == "nuage" else "R moyen 2 temps"
+                rk = monsetup.RK.get(kind, "R moyen 2 temps")
                 F = []
                 for sub, txt in (("", "aucun"), (" · BTC haussier", "BTC haussier"), (" · SMA50 4h", "SMA50 4h"), (" · SMA50 1j", "SMA50 1j"),
                                  (" · structure 4h", "structure 4h"), (" · tout haussier", "tout haussier"), (" · volume fort", "volume ≥ 2×")):
@@ -615,7 +632,7 @@ with tab4:
                     F.append({"filtre": txt, "cas": s2["cas"], "1R %": round(s2["1R avant stop %"]) if ok else None,
                               "hasard %": round(hz["1R avant stop %"]) if ok and hz else None, "R": round(s2.get(rk, np.nan), 2) if ok else None})
                 if len(F) > 1:
-                    st.markdown(f"🔎 **Filtres** (R = sortie {'EMA20 sous EMA50' if kind == 'nuage' else 'en 2 temps'}, frais compris) :")
+                    st.markdown(f"🔎 **Filtres** (R = sortie { {'nuage': 'EMA20 sous EMA50', 'double': 'double (EMA20 < EMA50 + clôture dessous)'}.get(kind, 'en 2 temps') }, frais compris) :")
                     st.dataframe(pd.DataFrame(F).set_index("filtre"), width="stretch")
                 if sg:
                     kv([("Cas", f"{sg['cas']}", f"{lab} · {V['days']} j"),
