@@ -21,7 +21,7 @@ TF_MIN = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
 
 STABLES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "EUR", "EURI", "USD1", "XUSD", "PAXG", "XAUT", "AEUR", "USDE",
            "BFUSD", "RLUSD", "USDS", "PYUSD", "GBP", "TRY", "BRL", "USDT", "UST", "USTC", "FRAX", "USDD", "EURC", "GUSD",
-           "LUSD", "USDB", "USDG", "USD0", "USDF", "USDTB", "WBTC", "WBETH", "BETH", "STETH"}
+           "LUSD", "USDB", "USDG", "USD0", "USDF", "USDTB", "U", "WBTC", "WBETH", "BETH", "STETH"}
 # Actions tokenisées (CRWVB, TSLAX, NVDAON…) : on compare au ticker boursier, avec ou sans suffixe B / X / ON
 STOCKS = {"AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "INTC", "COIN", "MSTR", "HOOD",
           "CRWV", "CRCL", "PLTR", "SPY", "QQQ", "IWM", "GLD", "SLV", "DIA", "VOO", "AVGO", "ORCL", "UBER", "ABNB", "BABA",
