@@ -746,6 +746,12 @@ with tab5:
                 st.markdown("**Bilan** : signaux apparus tôt (avant le plus bas, ou avec au moins 75 % de la hausse encore à faire)")
                 st.dataframe(S_.rename(columns={"tôt": "tôt (cryptos)", "présent": "présent (cryptos)"}), hide_index=True, width="stretch",
                              column_config={"hausse restante médiane %": st.column_config.NumberColumn(format="%.0f %%")})
+            T_ = precurseurs.reliability_table(PR)
+            if len(T_):
+                st.markdown("**Fausses alertes** : après chaque allumage (sur ~3 jours), une vraie hausse a-t-elle suivi ? "
+                            "« hasard » = même chose en entrant à n'importe quel moment.")
+                st.dataframe(T_[["fiable ?", "signal", "allumé", "hausses", "réussite %", "hasard %"]], hide_index=True, width="stretch",
+                             column_config={c: st.column_config.NumberColumn(format="%.0f %%") for c in ("réussite %", "hasard %")})
             for r in PR:
                 if "erreur" in r: st.warning(f"{r['crypto']} : {r['erreur']}"); continue
                 with st.expander(f"{r['crypto']} · {r['hausse %']:+.1f} % du {r['t bas'].tz_convert(TZ):%H:%M} au {r['t haut'].tz_convert(TZ):%H:%M}"

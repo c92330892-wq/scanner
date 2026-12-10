@@ -39,34 +39,68 @@ def _net_roll(df, bars):
     return ((2 * b - v) / v * 100).to_numpy()
 
 
-def events(df, btc, i, j, bar_min=5):
-    """Signaux haussiers allumés entre 3 h avant le plus bas et le sommet : [(nom, bougie)]."""
-    n = len(df); a = max(1, i - BEFORE_H * 60 // bar_min)
+def firings(df, btc, a, b, bar_min=5):
+    """Tous les allumages des signaux haussiers entre les bougies a et b : [(nom, bougie)]."""
+    n = len(df); a = max(1, a)
     cl, e20, e50, e200, r = (df[c].to_numpy() for c in ("close", "EMA20", "EMA50", "EMA200", "RSI"))
     vol = df.volume.to_numpy(); h1 = 60 // bar_min
     med = pd.Series(vol).rolling(50).median().shift(1).to_numpy()
     out = []
     for d in setups.divergences(df, hours=(n - a) * bar_min / 60 + 1, bar_min=bar_min):
         k = df.index.get_loc(d["entrée"])
-        if a <= k <= j: out.append(("divergence RSI haussière", k)); break
-    for name, m in (("EMA20 passe au-dessus de l'EMA50", e20 > e50), ("clôture au-dessus de l'EMA200", cl > e200),
-                    ("RSI au-dessus de 60", r > 60), ("volume ≥ 3 × la normale", vol >= 3 * med)):
-        k = _first(m, a, j)
-        if k is not None: out.append((name, k))
-    for name, S in (("croisement (ton setup)", detect_cross(df)), ("double signal (ton setup)", detect_double(df))):
-        k = next((s["conf"] for s in S if a <= s["conf"] <= j), None)
-        if k is not None: out.append((name, k))
+        if a <= k <= b: out.append(("divergence RSI haussière", k))
+    masks = [("EMA20 passe au-dessus de l'EMA50", e20 > e50), ("clôture au-dessus de l'EMA200", cl > e200),
+             ("RSI au-dessus de 60", r > 60), ("volume ≥ 3 × la normale", vol >= 3 * med)]
     net = _net_roll(df, h1)
-    if net is not None:
-        k = _first(net >= 10, a, j)
-        if k is not None: out.append(("spot acheteur (1 h, achats − ventes ≥ +10 %)", k))
+    if net is not None: masks.append(("spot acheteur (1 h, achats − ventes ≥ +10 %)", net >= 10))
     if btc is not None:
-        b = btc.close.reindex(df.index).ffill().to_numpy()
-        rel = (cl / np.roll(cl, h1) - b / np.roll(b, h1)) * 100
+        bc = btc.close.reindex(df.index).ffill().to_numpy()
+        rel = (cl / np.roll(cl, h1) - bc / np.roll(bc, h1)) * 100
         rel[:h1] = np.nan
-        k = _first(rel >= 1, a, j)
-        if k is not None: out.append(("plus fort que BTC (≥ +1 point en 1 h)", k))
+        masks.append(("plus fort que BTC (≥ +1 point en 1 h)", rel >= 1))
+    for name, m in masks:
+        out += [(name, k) for k in range(a, b + 1) if m[k] and not m[k - 1]]
+    for name, S in (("croisement (ton setup)", detect_cross(df)), ("double signal (ton setup)", detect_double(df))):
+        out += [(name, x["conf"]) for x in S if a <= x["conf"] <= b]
     return sorted(out, key=lambda x: x[1])
+
+
+def events(df, btc, i, j, bar_min=5):
+    """Premier allumage de chaque signal entre 3 h avant le plus bas et le sommet."""
+    seen, out = set(), []
+    for name, k in firings(df, btc, i - BEFORE_H * 60 // bar_min, j, bar_min):
+        if name not in seen: seen.add(name); out.append((name, k))
+    return out
+
+
+AHEAD_H = 6          # une alerte est « bonne » si une vraie hausse suit dans les 6 h
+
+
+def target_pct(df, bar_min=5):
+    """Hausse qui compte pour cette crypto : 3 × son mouvement habituel en 1 h (au moins 1 %)."""
+    h1 = 60 // bar_min
+    m = (df.close / df.close.shift(h1) - 1).abs().median() * 100
+    return max(1.0, 3 * m) if np.isfinite(m) else 2.0
+
+
+def reliability(df, btc, bar_min=5):
+    """Sur tout l'historique chargé : pour chaque signal, combien de fois il s'est allumé et combien de fois une vraie
+    hausse a suivi (+X % dans les 6 h avant de perdre X/2 %). « hasard » = même chose en entrant à n'importe quelle bougie."""
+    X = target_pct(df, bar_min); H = AHEAD_H * 60 // bar_min
+    hi, lo, cl = df.high.to_numpy(), df.low.to_numpy(), df.close.to_numpy()
+    n = len(df); a = 250; b = n - 1 - H
+    if b <= a: return X, {}, (0, 0)
+    def good(k):
+        up, dn = cl[k] * (1 + X / 100), cl[k] * (1 - X / 200)
+        for t in range(k + 1, k + H + 1):
+            if lo[t] <= dn: return False
+            if hi[t] >= up: return True
+        return False
+    out = {}
+    for name, k in firings(df, btc, a, b, bar_min):
+        x = out.setdefault(name, [0, 0]); x[0] += 1; x[1] += good(k)
+    base = [good(k) for k in range(a, b + 1)]
+    return X, out, (len(base), sum(base))
 
 
 def warnings(df, j, bar_min=5):
@@ -92,7 +126,7 @@ def run(syms, tf="5m", with_flows=True, progress=None):
     bar_min = data.TF_MIN[tf]
     need = list(dict.fromkeys(list(syms) + ["BTC"]))
     say(0.05, "Bougies…")
-    D = data.many_candles(need, tf, (LOOK_H + BEFORE_H + 30) * 60 // bar_min)
+    D = data.many_candles(need, tf, max(1000, (LOOK_H + BEFORE_H + 30) * 60 // bar_min))   # ~3,5 jours en M5 pour compter les fausses alertes
     FL = {}
     if with_flows:
         FL = flows.fetch_all([s for s in syms if s in D], pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=3),
@@ -123,7 +157,8 @@ def run(syms, tf="5m", with_flows=True, progress=None):
             b = btc.close
             bi = b.index.searchsorted(df.index[i]); bj = b.index.searchsorted(df.index[j])
             if 0 < bi < len(b) and bj < len(b): bb = (b.iat[bj] / b.iat[bi] - 1) * 100
-        out.append({"crypto": s, "prix": price, "bas": lo, "t bas": df.index[i], "haut": hi, "t haut": df.index[j], "hausse %": g,
+        X, rel_, base = reliability(df, None if s == "BTC" else btc, bar_min)
+        out.append({"fiab": rel_, "base": base, "X %": X, "crypto": s, "prix": price, "bas": lo, "t bas": df.index[i], "haut": hi, "t haut": df.index[j], "hausse %": g,
                     "depuis le sommet %": (price / hi - 1) * 100, "BTC pendant %": bb, "signaux": pd.DataFrame(ev),
                     "alertes": pd.DataFrame(wn), "flux": pd.DataFrame(snap).T if snap else None, "tf": tf})
     say(1.0, "Terminé")
@@ -144,6 +179,29 @@ def summary(R):
     t["hausse restante médiane %"] = t.pop("restant").map(np.nanmedian)
     t["sur"] = len(ok)
     return t.sort_values(["tôt", "hausse restante médiane %"], ascending=False).reset_index(drop=True)
+
+
+def reliability_table(R):
+    """Toutes cryptos ensemble : allumages, suivis d'une vraie hausse, et taux au hasard."""
+    ok = [r for r in R if "erreur" not in r and r.get("fiab") is not None]
+    if not ok: return pd.DataFrame()
+    agg = {}
+    for r in ok:
+        for name, (k, g) in r["fiab"].items():
+            x = agg.setdefault(name, [0, 0]); x[0] += k; x[1] += g
+    nb = sum(r["base"][0] for r in ok); gb = sum(r["base"][1] for r in ok)
+    hz = gb / nb * 100 if nb else np.nan
+    t = pd.DataFrame([{"signal": k, "allumé": v[0], "hausses": v[1], "réussite %": v[1] / v[0] * 100 if v[0] else np.nan}
+                      for k, v in agg.items()])
+    if not len(t): return t
+    t["hasard %"] = hz
+    # écart retenu s'il dépasse 10 points ET 2 marges d'erreur (sinon ça peut être le hasard du petit échantillon)
+    p = hz / 100 if np.isfinite(hz) else 0.5
+    marge = np.maximum(10, 2 * np.sqrt(p * (1 - p) / t["allumé"].clip(lower=1)) * 100)
+    t["fiable ?"] = np.where(t["allumé"] < 15, "⚪ trop peu de cas",
+                    np.where(t["réussite %"] >= hz + marge, "🟢 mieux que le hasard",
+                    np.where(t["réussite %"] <= hz - marge, "🔴 moins bien que le hasard", "🟡 comme le hasard")))
+    return t.sort_values("réussite %", ascending=False).reset_index(drop=True)
 
 
 FL_SHOW = ("spot net 1 h %", "OI 4 h %", "L/S comptes", "acheteurs futures 4 h %", "liq shorts 4 h %", "funding %", "prime KR %")
@@ -173,6 +231,15 @@ def text(R):
             for c in FL_SHOW:
                 if c in F and F[c].notna().any():
                     L.append(f"   {c} : " + " | ".join("–" if pd.isna(v) else f"{v:+.3g}" for v in F[c]))
+    T = reliability_table(R)
+    if len(T):
+        bm = {"5m": 5, "15m": 15, "1h": 60}.get(next((r["tf"] for r in R if "tf" in r), "5m"), 5)
+        days = max((r["base"][0] for r in R if "base" in r), default=0) * bm / 1440
+        L.append(f"\nFAUSSES ALERTES (≈ {days:.1f} j par crypto) : après chaque allumage, une vraie hausse a-t-elle suivi ? "
+                 "(+X % dans les 6 h avant de perdre X/2 % ; X adapté à chaque crypto : "
+                 + ", ".join(f"{r['crypto']} {r['X %']:.1f} %" for r in R if "X %" in r) + ")")
+        for _, x in T.iterrows():
+            L.append(f"  {x['fiable ?']} {x.signal} : {x['hausses']}/{x['allumé']} = {x['réussite %']:.0f} % (hasard {x['hasard %']:.0f} %)")
     S = summary(R)
     if len(S):
         L.append("\nBILAN : signal apparu tôt (avant le bas ou avec ≥ 75 % de la hausse encore à faire) chez combien de cryptos")
