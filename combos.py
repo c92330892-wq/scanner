@@ -421,10 +421,13 @@ def forward_text(Fw):
 
 
 MARKET_N, TOP_LIVE = 5, 5
+TAKE_H, FOLLOW_H, FOLLOW_MAX = 2, 24, 20     # « à prendre » : signal de moins de 2 h ; suivi : tous les signaux des 24 h
 
 
-def live(top_n=100, progress=None, only=None, fresh_h=2):
-    """Cryptos où une règle figée s'est allumée dans les `fresh_h` dernières heures (bougies M5 clôturées)."""
+def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
+    """Cryptos où une règle retenue s'est allumée dans les `fresh_h` dernières heures (bougies M5 clôturées).
+    « à prendre » : signal de moins de TAKE_H heures, prix encore proche de l'entrée ; les autres sont suivis
+    (en cours, objectif atteint, stop touché) pour qu'un trade ouvert ne disparaisse jamais de la liste."""
     import data
     say = progress or (lambda *a: None)
     p = params(RULES_TF, RULES_STOP)
@@ -476,27 +479,35 @@ def live(top_n=100, progress=None, only=None, fresh_h=2):
     strong = (T["vs BTC 4 h"] >= 2) | (T["vs BTC 24 h"] >= 5)
     n_all, drop = len(T), int((T.marché & ~strong).sum())
     T = T[~T.marché | strong].copy()
-    T["_ok"] = T["état"].str.startswith("🟢")
-    T = T.sort_values(["_ok", "règles", "vs BTC 24 h"], ascending=False).drop(columns="_ok")
-    T.attrs.update(total=n_all, market_drop=drop, hidden=max(0, len(T) - TOP_LIVE))
-    out = T.head(TOP_LIVE).reset_index(drop=True); out.attrs = dict(T.attrs)
+    age = pd.Timestamp.now(tz="UTC") - T["allumée"]
+    T["à prendre"] = T["état"].str.startswith("🟢") & (age <= pd.Timedelta(hours=TAKE_H))
+    T.loc[~T["à prendre"] & T["état"].str.startswith("🟢"), "état"] = "⏳ en cours (ni objectif ni stop)"
+    take = T[T["à prendre"]].sort_values(["règles", "vs BTC 24 h"], ascending=False)
+    follow = T[~T["à prendre"]].sort_values("allumée", ascending=False)
+    out = pd.concat([take.head(TOP_LIVE), follow.head(FOLLOW_MAX)]).reset_index(drop=True)
+    out.attrs = dict(total=n_all, market_drop=drop, hidden=max(0, len(take) - TOP_LIVE) + max(0, len(follow) - FOLLOW_MAX),
+                     n_take=min(len(take), TOP_LIVE))
     return out
 
 
 def live_text(T, fmt=lambda v: f"{v:.6g}"):
     now = pd.Timestamp.now(tz="Europe/Paris").strftime("%d/%m %H:%M")
-    if not len(T): return f"Candidats {now} : aucune des 2 règles allumée dans les 2 dernières heures."
+    if not len(T): return f"Candidats {now} : aucune des 2 règles allumée dans les {FOLLOW_H} dernières heures."
     a = T.attrs
-    L = [f"Candidats {now} (2 règles retenues, M5, stop large) : {a.get('total', len(T))} cryptos allumées"
-         + (f", dont {a['market_drop']} écartées (⚠️ signal de marché : {MARKET_N}+ cryptos à la même bougie, c'est BTC qui a bougé, "
-            f"pas elles ; seules les plus fortes que BTC restent)" if a.get("market_drop") else "")
-         + (f" · {a['hidden']} autres moins bien classées non affichées" if a.get("hidden") else "") + ".",
-         f"Les {len(T)} meilleures (classées : encore valable, nombre de règles, force contre BTC sur 24 h) :"]
-    for _, r in T.iterrows():
-        L.append(f"{r['état']} · {r.crypto} · {r['règle']} ({r['règles']} règle(s)) · allumée {r['allumée'].tz_convert('Europe/Paris'):%H:%M} · "
-                 f"entrée {fmt(r['entrée'])} · objectif {fmt(r.objectif)} (+{r['objectif %']:.1f} %) · stop {fmt(r.stop)} "
-                 f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %) · vs BTC 4 h {r['vs BTC 4 h']:+.1f} / "
-                 f"24 h {r['vs BTC 24 h']:+.1f} pts" + (" · ⚠️ allumée avec le marché" if r["marché"] else ""))
+    line = lambda r: (f"{r['état']} · {r.crypto} · {r['règle']} · allumée {r['allumée'].tz_convert('Europe/Paris'):%d/%m %H:%M} · "
+                      f"entrée {fmt(r['entrée'])} · objectif {fmt(r.objectif)} (+{r['objectif %']:.1f} %) · stop {fmt(r.stop)} "
+                      f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %) · vs BTC 24 h {r['vs BTC 24 h']:+.1f} pts"
+                      + (" · ⚠️ allumée avec le marché" if r["marché"] else ""))
+    L = [f"Candidats {now} (2 règles retenues, M5, stop large) : {a.get('total', len(T))} signaux sur {FOLLOW_H} h"
+         + (f", dont {a['market_drop']} écartés (signal de marché, pas plus forts que BTC)" if a.get("market_drop") else "")
+         + (f" · {a['hidden']} non affichés" if a.get("hidden") else "") + "."]
+    tk, fo = T[T["à prendre"]], T[~T["à prendre"]]
+    L.append(f"\n🟢 À PRENDRE (signal de moins de {TAKE_H} h, prix encore proche de l'entrée) :" if len(tk)
+             else f"\n🟢 À PRENDRE : rien en ce moment (aucun signal récent de moins de {TAKE_H} h encore valable).")
+    L += [line(r) for _, r in tk.iterrows()]
+    if len(fo):
+        L.append(f"\nSUIVI des signaux des {FOLLOW_H} dernières heures (ne pas entrer : trop tard) :")
+        L += [line(r) for _, r in fo.iterrows()]
     return "\n".join(L)
 
 

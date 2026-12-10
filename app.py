@@ -114,7 +114,7 @@ with tab1:
         st.markdown("**🧩 Candidats maintenant**")
         st.caption("Les 2 règles validées sur un an de M5 jamais vu (test long du 10/12) : une crypto **plus forte que BTC sur 24 h** "
                    "(+5 points) qui fait une chute brutale en M5, **RSI < 35 avec volume ×3**, ou **RSI < 35 pendant que BTC baisse** "
-                   "(−1 % sur 4 h). Liste les cryptos où une règle s'est allumée dans les 2 dernières heures. Entrée au marché, vente limite "
+                   "(−1 % sur 4 h). En haut, « à prendre » : signal de moins de 2 h encore valable ; en dessous, le suivi de tous les signaux des 24 dernières heures (un trade ouvert ne disparaît pas). Entrée au marché, vente limite "
                    "à l'objectif (+4 % mini), alarme au stop (−2 % mini), 24 h max. Objectif atteint ~ 1 fois sur 3 : beaucoup de petites "
                    "pertes, des gains 2 fois plus gros, même mise à chaque fois. Pas un conseil financier.")
         if st.button("🧩 Chercher les candidats", key="cl_go", width="stretch"):
@@ -128,8 +128,8 @@ with tab1:
         CL_ = st.session_state.get("res_cl")
         if CL_ is not None:
             if len(CL_):
-                st.dataframe(pd.DataFrame({"état": CL_["état"], "crypto": CL_.crypto,
-                                           "allumée": CL_["allumée"].dt.tz_convert(TZ).dt.strftime("%H:%M"),
+                st.dataframe(pd.DataFrame({"": np.where(CL_["à prendre"], "🟢 à prendre", "suivi"), "état": CL_["état"], "crypto": CL_.crypto,
+                                           "allumée": CL_["allumée"].dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M"),
                                            "entrée": CL_["entrée"].map(fp), "objectif": CL_.objectif.map(fp), "stop": CL_.stop.map(fp),
                                            "prix": CL_.prix.map(fp), "vs BTC 24 h": CL_["vs BTC 24 h"].map("{:+.1f}".format),
                                            "règle": CL_["règle"]}), hide_index=True, width="stretch")
