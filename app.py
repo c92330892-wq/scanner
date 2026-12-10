@@ -109,7 +109,10 @@ tab1, tab5, tab2, tab4 = st.tabs(["🔎 Scanner", "📈 Marché", "📊 Analyse"
 # ======================= SCANNER =======================
 with tab1:
     st.markdown("### 🔎 Candidats")
-    ML_ON = st.toggle("Seulement ma liste", value=False, key="m_my")
+    t1_, t2_ = st.columns(2)
+    ML_ON = t1_.toggle("Seulement ma liste", value=False, key="m_my")
+    NO_MEME = t2_.toggle("Écarter les meme coins", value=True, key="m_nomeme",
+                         help="DOGE, PEPE, BANANAS31… (catégorie « meme » de CoinGecko + liste de secours).")
     with st.container(border=True):
         st.markdown("**🧩 Candidats maintenant**")
         st.caption("Les 2 règles validées sur un an de M5 jamais vu (test long du 10/12) : une crypto **plus forte que BTC sur 24 h** "
@@ -121,7 +124,7 @@ with tab1:
             bar = st.progress(0.0, "Démarrage…")
             try:
                 st.session_state.res_cl = combos.live(100, lambda f, t: bar.progress(min(f, 1.0), t),      # testé sur le top 100
-                                                      only=MY if ML_ON else None)
+                                                      only=MY if ML_ON else None, no_memes=NO_MEME)
             except Exception as e:
                 st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
             bar.empty()

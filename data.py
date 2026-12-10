@@ -97,6 +97,31 @@ def universe(n=150):
 NOT_COIN = re.compile(r"wrapped|staked|bridged|restak|liquid stak|\bpeg|tokenized|xstock", re.I)
 
 
+# meme coins connus (secours si CoinGecko ne répond pas ; complété par la catégorie « meme-token » de CoinGecko)
+MEMES = set("""DOGE SHIB PEPE FLOKI BONK WIF BOME MEME PEOPLE TURBO NEIRO NEIROCTO 1000SATS BANANAS31 MOG POPCAT PNUT ACT
+GOAT MEW BRETT TRUMP MELANIA PENGU FARTCOIN SPX DOGS CAT HIPPO MUBARAK BROCCOLI BROCCOLI714 TUT CHEEMS BABYDOGE 1000CAT
+1000PEPE 1000BONK 1000FLOKI 1000SHIB 1000RATS RATS LADYS WEN MYRO SLERF BOOK SUNDOG MOODENG CHILLGUY GIGA PONKE MICHI
+AIDOGE DEGEN TOSHI KEKIUS MAGA BAN LUCE FWOG PIPPIN SNEK CORGIAI KOMA DOGINME USELESS MEMEFI BOOP TROLL WHY
+MARSCOIN""".split())
+_MEME_CACHE = {}
+
+
+def meme_coins():
+    """Ensemble des meme coins (catégorie CoinGecko « meme-token » + liste de secours), gardé 12 h. Renvoie (set, source)."""
+    import time
+    if _MEME_CACHE.get("t", 0) > time.time() - 12 * 3600: return _MEME_CACHE["s"], _MEME_CACHE["src"]
+    got = set()
+    for page in (1, 2, 3):
+        j, _st = get_json("https://api.coingecko.com/api/v3/coins/markets",
+                          dict(vs_currency="usd", category="meme-token", order="market_cap_desc", per_page=250, page=page), timeout=20)
+        if not isinstance(j, list) or not j: break
+        got |= {str(x.get("symbol", "")).upper() for x in j}
+    src = "CoinGecko + liste" if got else "liste de secours (CoinGecko ne répond pas)"
+    s = (got | MEMES) - {""}
+    _MEME_CACHE.update(t=time.time(), s=s, src=src)
+    return s, src
+
+
 def market_caps(n=200):
     """Top n cryptos par capitalisation : rang, crypto, nom, prix, market cap $, var 1 h % et 24 h % (sans stablecoins
     ni tokens « emballés » / stakés, qui doublonnent BTC, ETH…). Renvoie (DataFrame, source)."""

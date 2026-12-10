@@ -424,7 +424,7 @@ MARKET_N, TOP_LIVE = 5, 30           # « à prendre » : on montre TOUT (en cac
 TAKE_H, FOLLOW_H, FOLLOW_MAX = 2, 24, 20     # « à prendre » : signal de moins de 2 h ; suivi : tous les signaux des 24 h
 
 
-def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
+def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
     """Cryptos où une règle retenue s'est allumée dans les `fresh_h` dernières heures (bougies M5 clôturées).
     « à prendre » : signal de moins de TAKE_H heures, prix encore proche de l'entrée ; les autres sont suivis
     (en cours, objectif atteint, stop touché) pour qu'un trade ouvert ne disparaisse jamais de la liste."""
@@ -433,6 +433,9 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
     p = params(RULES_TF, RULES_STOP)
     U, src = data.universe_for(top_n, only)
     syms = U.crypto.tolist()
+    memes = data.meme_coins()[0] if no_memes else set()
+    gone = [x for x in syms if x in memes]
+    syms = [x for x in syms if x not in memes]
     need = syms + (["BTC"] if "BTC" not in syms else [])
     n = 7 * p["D1"] + 400
     D = data.many_candles(need, RULES_TF, n, src, progress=lambda i, k: say(0.05 + 0.5 * i / k, f"Bougies M5 {i}/{k}"))
@@ -470,7 +473,8 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
                          "entrée": e, "objectif": e * (1 + x / 100), "stop": e * (1 - x / 200), "objectif %": x,
                          "prix": price, "écart %": (price / e - 1) * 100, "vs BTC 4 h": F4[k], "vs BTC 24 h": F24[k]})
     say(1.0, "Terminé")
-    if not rows: return pd.DataFrame()
+    if not rows:
+        E_ = pd.DataFrame(); E_.attrs = dict(memes_out=gone); return E_
     T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
     # une ligne par crypto : la règle la plus récente, avec le nombre de règles allumées
     T["règles"] = T.groupby("crypto").règle.transform("count")
@@ -486,7 +490,7 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
     take = T[T["à prendre"]].sort_values("allumée", ascending=False)        # le plus récent d'abord : le plus proche de l'entrée testée
     follow = T[~T["à prendre"]].sort_values("allumée", ascending=False)
     out = pd.concat([take.head(TOP_LIVE), follow.head(FOLLOW_MAX)]).reset_index(drop=True)
-    out.attrs = dict(total=n_all, market_drop=drop, hidden=max(0, len(take) - TOP_LIVE) + max(0, len(follow) - FOLLOW_MAX),
+    out.attrs = dict(total=n_all, market_drop=drop, memes_out=gone, hidden=max(0, len(take) - TOP_LIVE) + max(0, len(follow) - FOLLOW_MAX),
                      n_take=min(len(take), TOP_LIVE))
     return out
 
@@ -501,7 +505,8 @@ def live_text(T, fmt=lambda v: f"{v:.6g}"):
                       + (" · ⚠️ allumée avec le marché" if r["marché"] else ""))
     L = [f"Candidats {now} (2 règles retenues, M5, stop large) : {a.get('total', len(T))} signaux sur {FOLLOW_H} h"
          + (f", dont {a['market_drop']} écartés (signal de marché, pas plus forts que BTC)" if a.get("market_drop") else "")
-         + (f" · {a['hidden']} non affichés" if a.get("hidden") else "") + "."]
+         + (f" · {a['hidden']} non affichés" if a.get("hidden") else "") + "."
+         + (f" Meme coins écartés : {len(a['memes_out'])}." if a.get("memes_out") else "")]
     tk, fo = T[T["à prendre"]], T[~T["à prendre"]]
     L.append(f"\n🟢 À PRENDRE (signal de moins de {TAKE_H} h, prix encore proche de l'entrée) :" if len(tk)
              else f"\n🟢 À PRENDRE : rien en ce moment (aucun signal récent de moins de {TAKE_H} h encore valable).")
@@ -576,12 +581,15 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                 k, R, W = outcome_at(df, X, e, H)
                 E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
-            B.append(pd.DataFrame({"t": df.index[k], "R": R, "fund": have["fund"][k], "spot": have["spot"][k]}))
+            B.append(pd.DataFrame({"t": df.index[k], "R": R, "fund": have["fund"][k], "spot": have["spot"][k], "coin": s}))
         del D
     say(1.0, "Terminé")
     E = pd.concat(E, ignore_index=True).dropna(subset=["R"]) if E else pd.DataFrame(columns=["règle", "t", "coin", "R", "W"])
-    B = pd.concat(B, ignore_index=True).dropna(subset=["R"]) if B else pd.DataFrame(columns=["t", "R", "fund", "spot"])
-    return dict(E=E, B=B, rules=rules, days=days, cover=cover, start=start, n_coins=cover["n"])
+    B = pd.concat(B, ignore_index=True).dropna(subset=["R"]) if B else pd.DataFrame(columns=["t", "R", "fund", "spot", "coin"])
+    memes, msrc = data.meme_coins()
+    E["meme"] = E.coin.isin(memes); B["meme"] = B.coin.isin(memes)
+    return dict(E=E, B=B, rules=rules, days=days, cover=cover, start=start, n_coins=cover["n"],
+                memes=sorted(set(E.coin[E.meme]) | set(B.coin[B.meme])), meme_src=msrc)
 
 
 def _period(t):
@@ -615,6 +623,12 @@ def longtest_table(L):
             bq = b[b.q == q].R.mean() * 10
             qs.append(f"{q} {y.groupby('ep').R.mean().mean() * 10:+.1f} (hasard {bq:+.1f}, n {len(y)})")
         row["trimestres"] = " · ".join(qs)
+        # avec / sans meme coins (période « avant », jamais vue) : chacun contre son propre hasard
+        for lab, sel in (("sans memes", False), ("memes", True)):
+            y = a[a.meme == sel]
+            nn2, m2, b2, se2, v2 = _stats(y.groupby("ep").R.mean().to_numpy(), b[(b.per == "avant") & (b.meme == sel)].R.to_numpy())
+            row.update({f"€ {lab}": m2 * 10, f"marge {lab}": 2 * se2 * 10, f"hasard {lab}": b2 * 10, f"n {lab}": nn2,
+                        f"trades {lab}": len(y), f"verdict {lab}": v2})
         out.append(row)
     return pd.DataFrame(out)
 
@@ -628,7 +642,8 @@ def longtest_text(L, T):
           f"Les règles ont été CHOISIES entre le {f(CHOICE[0])} et le {f(CHOICE[1])}. Tout ce qui est AVANT n'a jamais servi : "
           "c'est le vrai test. € pour 10 € risqués, frais compris, n = épisodes de 4 h.",
           f"Données : funding Gate sur ≥ la moitié de la période pour {c['fund']}/{c['n']} cryptos, achats spot pour {c['spot']}/{c['n']}. "
-          "Attention : les cryptos testées sont celles du top ACTUEL (celles qui ont disparu ne sont pas dedans).", ""]
+          "Attention : les cryptos testées sont celles du top ACTUEL (celles qui ont disparu ne sont pas dedans).",
+          f"Meme coins ({L.get('meme_src', '?')}) dans le test : {', '.join(L.get('memes', [])) or 'aucun'}.", ""]
     for _, r in T.iterrows():
         if "épisodes avant" not in r or pd.isna(r.get("épisodes avant")):
             L_.append(f"[{r['série']}] {r['règle']} : {r['verdict']}"); continue
@@ -639,4 +654,8 @@ def longtest_text(L, T):
                   f"{r['trades avant']:.0f} trades, objectif {r['objectif avant %']:.0f} %) · hasard {r['hasard avant €']:+.2f} €")
         L_.append(f"   choix {r['€ choix']:+.2f} € (n {r['n choix']:.0f} trades) · après le 10/12 {r['€ après']:+.2f} € (n {r['n après']:.0f} trades)")
         L_.append(f"   par trimestre : {r['trimestres']}")
+        for lab, nom in (("sans memes", "SANS meme coins"), ("memes", "meme coins seuls")):
+            if r.get(f"trades {lab}"):
+                L_.append(f"   {nom} : {r[f'€ {lab}']:+.2f} € ± {r[f'marge {lab}']:.2f} (n {r[f'n {lab}']:.0f} épisodes / "
+                          f"{r[f'trades {lab}']:.0f} trades) · hasard {r[f'hasard {lab}']:+.2f} € · {r[f'verdict {lab}']}")
     return "\n".join(L_)
