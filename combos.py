@@ -2,8 +2,9 @@
 
 Méthode (pensée pour ne pas se tromper soi-même) :
 1. Pour chaque crypto du top et chaque bougie M15 des N derniers jours, on note des conditions simples, toutes connues
-   à la clôture de la bougie (rien du futur) : force vs BTC, tendance, cassure, RSI, volume, achats spot, funding,
-   foule long/short, open interest, compression, double signal.
+   à la clôture de la bougie (rien du futur) : force vs BTC, tendance, cassure, RSI, volume, achats spot,
+   compression, double signal, croisement EMA. (Funding, foule long/short, positions ouvertes et tendances H1/H4 ont été
+   testés les 9-10/12 puis retirés : rien de mieux que le hasard, ou pas assez d'historique pour être jugés.)
 2. Résultat d'une entrée à la clôture : objectif +X % ou stop −X/2 % (gain/risque 2), dans les 12 h ; sinon sortie au
    bout de 12 h. X est adapté à chaque crypto (3 × son mouvement habituel en 1 h sur les 7 jours d'avant). Frais compris.
    Résultat exprimé pour 10 € risqués (stop touché = −10 €, objectif = +20 €).
@@ -19,7 +20,6 @@ from itertools import combinations
 import numpy as np
 import pandas as pd
 
-import flows
 import setups
 from monsetup import FEE, detect_cross, detect_double, double_exit, double_line
 
@@ -54,36 +54,9 @@ CONDS = [
     ("spot", "spot acheteur 1 h", "achats − ventes au marché ≥ +10 % du volume sur 1 h (Binance)"),
     ("spot", "spot acheteur 4 h", "achats − ventes au marché ≥ +5 % du volume sur 4 h (Binance)"),
     ("spot", "spot vendeur 4 h", "achats − ventes au marché ≤ −5 % sur 4 h"),
-    ("fund", "funding négatif", "funding Gate ≤ −0,01 % (les vendeurs à découvert paient)"),
-    ("fund", "funding très négatif", "funding Gate ≤ −0,05 %"),
-    ("foule", "foule vendeuse", "plus de comptes vendeurs qu'acheteurs sur Gate (L/S < 1)"),
-    ("foule", "foule acheteuse", "L/S Gate > 1,5"),
-    ("oi", "OI en hausse 4 h", "positions ouvertes + 3 % sur 4 h"),
-    ("oi", "OI en baisse 4 h", "positions ouvertes − 3 % sur 4 h"),
-    # grandes unités : calculées uniquement sur des bougies H1 / H4 déjà CLÔTURÉES au moment de l'entrée
-    ("tH1", "tendance H1 haussière", "EMA 20 > 50 > 100 en H1"),
-    ("tH1", "tendance H1 baissière", "EMA 20 < 50 < 100 en H1"),
-    ("tH4", "tendance H4 haussière", "EMA 20 > 50 > 100 en H4"),
-    ("tH4", "tendance H4 baissière", "EMA 20 < 50 < 100 en H4"),
-    ("e200H1", "au-dessus de l'EMA200 H1", "dernière clôture H1 au-dessus de l'EMA200 H1"),
-    ("e200H4", "au-dessus de l'EMA200 H4", "dernière clôture H4 au-dessus de l'EMA200 H4"),
-    ("rsiH1", "RSI H1 > 60", "RSI H1 au-dessus de 60"),
-    ("rsiH1", "RSI H1 < 40", "RSI H1 sous 40"),
 ]
-HTF = {"1h": 60, "4h": 240}
-HTF_WARM = 200
 GROUP = {n: g for g, n, _ in CONDS}
-DATA = {"spot": "spot", "fund": "fund", "foule": "gate", "oi": "gate",
-        "tH1": "htf", "tH4": "htf", "e200H1": "htf", "e200H4": "htf", "rsiH1": "htf"}     # conditions qui demandent des données en plus
-
-
-def _asof(s, t):
-    """Valeurs de la série s connues à chaque instant de t (NaN avant le début)."""
-    if s is None or not len(s): return np.full(len(t), np.nan)
-    i = s.index.searchsorted(t, side="right") - 1
-    v = s.to_numpy(dtype=float)[np.clip(i, 0, None)]
-    v[i < 0] = np.nan
-    return v
+DATA = {"spot": "spot"}     # conditions qui demandent des données en plus (achats au marché : Binance seulement)
 
 
 def outcome(df, X, H):
@@ -108,19 +81,7 @@ def outcome(df, X, H):
     return R, W
 
 
-def _htf_cols(h, minutes, T):
-    """Valeurs des indicateurs de la grande unité h (enrichie) connues à chaque instant T : seulement les bougies
-    dont la clôture (ouverture + durée) est ≤ T. Renvoie {colonne: tableau aligné sur T}."""
-    out = {}
-    if h is None or len(h) < HTF_WARM + 10: return None
-    h = h.iloc[HTF_WARM:]                                      # EMA200 pas encore « chaude » sur les 200 premières bougies
-    end = h.index + pd.Timedelta(minutes=minutes)
-    for c in ("close", "EMA20", "EMA50", "EMA100", "EMA200", "RSI"):
-        out[c] = _asof(pd.Series(h[c].to_numpy(), index=end), T)
-    return out
-
-
-def features(df, btc, F, p, htf=None):
+def features(df, btc, p):
     """Conditions (booléens) et disponibilité des données pour une crypto. df enrichi (EMA, RSI, ATR)."""
     n = len(df); cl = df.close.to_numpy(); hi = df.high.to_numpy(); vol = df.volume.to_numpy()
     H1, H4, D1 = p["H1"], p["H4"], p["D1"]
@@ -146,18 +107,7 @@ def features(df, btc, F, p, htf=None):
         "volume ×3": vol >= 3 * vmed, "volume 4 h ×2": v4.to_numpy() >= 2 * v4med,
         "compression EMA": spread <= 2, "double signal": dbl, "croisement EMA": crs,
     }
-    have = {"spot": False, "fund": np.zeros(n, bool), "gate": np.zeros(n, bool), "htf": np.zeros(n, bool)}
-    Tc = df.index + pd.Timedelta(minutes=p["bar"])             # clôture de chaque bougie d'entrée
-    G = {k: _htf_cols((htf or {}).get(k), m, Tc) for k, m in HTF.items()}
-    if G["1h"] is not None and G["4h"] is not None:
-        a, b4_ = G["1h"], G["4h"]
-        C.update({"tendance H1 haussière": (a["EMA20"] > a["EMA50"]) & (a["EMA50"] > a["EMA100"]),
-                  "tendance H1 baissière": (a["EMA20"] < a["EMA50"]) & (a["EMA50"] < a["EMA100"]),
-                  "tendance H4 haussière": (b4_["EMA20"] > b4_["EMA50"]) & (b4_["EMA50"] > b4_["EMA100"]),
-                  "tendance H4 baissière": (b4_["EMA20"] < b4_["EMA50"]) & (b4_["EMA50"] < b4_["EMA100"]),
-                  "au-dessus de l'EMA200 H1": a["close"] > a["EMA200"], "au-dessus de l'EMA200 H4": b4_["close"] > b4_["EMA200"],
-                  "RSI H1 > 60": a["RSI"] > 60, "RSI H1 < 40": a["RSI"] < 40})
-        have["htf"] = np.isfinite(a["EMA200"]) & np.isfinite(b4_["EMA200"])
+    have = {"spot": False}
     if "buy_usd" in df and df.buy_usd.notna().mean() > 0.9:
         bv, vv = df.buy_usd.rolling(H1).sum(), df.vol_usd.rolling(H1).sum()
         n1 = ((2 * bv - vv) / vv * 100).to_numpy()
@@ -165,22 +115,6 @@ def features(df, btc, F, p, htf=None):
         n4 = ((2 * bv - vv) / vv * 100).to_numpy()
         C.update({"spot acheteur 1 h": n1 >= 10, "spot acheteur 4 h": n4 >= 5, "spot vendeur 4 h": n4 <= -5})
         have["spot"] = np.isfinite(n4)
-    T = df.index + pd.Timedelta(minutes=p["bar"])            # clôture de la bougie
-    fu = _asof(F.get("fund") if F else None, T)
-    C.update({"funding négatif": fu <= -0.01, "funding très négatif": fu <= -0.05})
-    have["fund"] = np.isfinite(fu)
-    g = F.get("gate") if F else None
-    if g is not None and len(g):
-        tg = T - flows.LAG                                # stats futures arrêtées 1 h avant (pas de triche)
-        ls = _asof(g.lsr_account[g.lsr_account > 0], tg) if "lsr_account" in g else np.full(n, np.nan)
-        oi_s = g["open_interest"] if "open_interest" in g else g.get("open_interest_usd")
-        if oi_s is not None:
-            oi_s = oi_s[oi_s > 0]; o = _asof(oi_s, tg); o4 = _asof(oi_s, tg - pd.Timedelta(hours=4))
-            doi = (o / o4 - 1) * 100
-        else:
-            doi = np.full(n, np.nan)
-        C.update({"foule vendeuse": ls < 1, "foule acheteuse": ls > 1.5, "OI en hausse 4 h": doi >= 3, "OI en baisse 4 h": doi <= -3})
-        have["gate"] = np.isfinite(ls) & np.isfinite(doi)
     for _, name, _ in CONDS:
         C.setdefault(name, np.zeros(n, bool))
         C[name] = np.nan_to_num(np.asarray(C[name], dtype=float), nan=0).astype(bool)
@@ -198,14 +132,7 @@ def collect(top_n=100, days=60, progress=None, only=None, tf="15m", stop="serré
     need = syms + (["BTC"] if "BTC" not in syms else [])
     warm = 7 * D1 + 300
     D = data.many_candles(need, tf, days * D1 + warm + H, src,
-                          progress=lambda i, k: say(0.03 + 0.45 * i / k, f"Historique {tf} {i}/{k}"))
-    ok_s = [s for s in syms if s in D]
-    DH = {k: data.many_candles(ok_s, k, (days + 9) * 1440 // m + HTF_WARM + 50, src,
-                               progress=lambda i, j, k=k: say(0.48 + 0.07 * i / j, f"Historique {k.upper()} {i}/{j}"))
-          for k, m in HTF.items()}
-    t0 = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days + 9)
-    FL = flows.fetch_all(ok_s, t0, korea=False,
-                         progress=lambda i, k: say(0.62 + 0.3 * i / k, f"Futures Gate (funding, long/short, OI) {i}/{k}"))
+                          progress=lambda i, k: say(0.03 + 0.85 * i / k, f"Historique {tf} {i}/{k}"))
     btc = D["BTC"][0] if "BTC" in D else None
     say(0.92, "Calcul des conditions…")
     parts = []
@@ -217,12 +144,11 @@ def collect(top_n=100, days=60, progress=None, only=None, tf="15m", stop="serré
         h1 = (df.close / df.close.shift(H1) - 1).abs() * 100
         X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
         R, W = outcome(df, X, H)
-        htf = {k: setups.enrich(DH[k][s][0]) for k in HTF if s in DH[k]}
-        C, have = features(df, btc, FL.get(s), p, htf)
+        C, have = features(df, btc, p)
         keep = np.arange(len(df)) >= warm                  # indicateurs « chauds » (EMA200, médianes sur 7 jours)
         keep &= df.index >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
         P = pd.DataFrame({k: v[keep] for k, v in C.items()})
-        P["_spot"], P["_fund"], P["_gate"], P["_htf"] = have["spot"][keep], have["fund"][keep], have["gate"][keep], have["htf"][keep]
+        P["_spot"] = have["spot"][keep]
         P["R"], P["W"], P["X"], P["t"], P["coin"] = R[keep], W[keep], X[keep], df.index[keep], cid
         parts.append(P)
     say(1.0, "Terminé")
@@ -371,10 +297,9 @@ RULES = [
     ("plus fort que BTC 24 h", "BTC en baisse 4 h", "RSI < 35"),   # +1,14 € ± 1,63, positive chaque trimestre
 ]
 # Les règles « funding négatif » du 10/12 matin ont été jugées sur un an (top 50 et top 100) : au niveau du hasard → abandonnées.
-RULES_FUNDING = []
 LIVE_TOP = 50      # test long : +1,1 € (top 50) contre ≈ 0 € pour les cryptos 51 à 100 → on ne scanne que le top 50
-assert all(n in GROUP for r in RULES + RULES_FUNDING for n in r)
-assert all(len({GROUP[n] for n in r}) == len(r) for r in RULES + RULES_FUNDING)
+assert all(n in GROUP for r in RULES for n in r)
+assert all(len({GROUP[n] for n in r}) == len(r) for r in RULES)
 
 
 def _rule_mask(C, r):
@@ -445,9 +370,7 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
     syms = [x for x in syms if x not in memes]
     need = syms + (["BTC"] if "BTC" not in syms else [])
     n = 7 * p["D1"] + 400
-    D = data.many_candles(need, RULES_TF, n, src, progress=lambda i, k: say(0.05 + 0.5 * i / k, f"Bougies M5 {i}/{k}"))
-    FL = flows.fetch_all([s for s in syms if s in D], pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=30), korea=False,
-                         progress=lambda i, k: say(0.55 + 0.4 * i / k, f"Futures Gate {i}/{k}"))
+    D = data.many_candles(need, RULES_TF, n, src, progress=lambda i, k: say(0.05 + 0.9 * i / k, f"Bougies M5 {i}/{k}"))
     btc = D["BTC"][0] if "BTC" in D else None
     rows, watch = [], []
     b4_now = (btc.close.iat[-1] / btc.close.iat[-1 - p["H4"]] - 1) * 100 if btc is not None and len(btc) > p["H4"] else np.nan
@@ -458,7 +381,7 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
         df = setups.enrich(df)
         h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
         X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * p["D1"], min_periods=3 * p["D1"]).median()).to_numpy()
-        C, _ = features(df, btc, FL.get(s), p)
+        C, _ = features(df, btc, p)
         cl = df.close.to_numpy(); last = len(df) - 1
         bc = btc.close.reindex(df.index).ffill().to_numpy() if btc is not None else np.full(len(df), np.nan)
         # force contre BTC À LA BOUGIE DU SIGNAL (et non maintenant : une crypto qui a rechuté depuis reste un vrai signal)
@@ -631,13 +554,12 @@ def _extras(df, X, k, H, bc, p):
 
 
 def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
-    """Rejoue les règles retenues et les règles « funding » à juger sur `days` jours de M5, crypto par crypto (mémoire faible).
+    """Rejoue les règles retenues sur `days` jours de M5, crypto par crypto (mémoire faible).
     Aucune règle n'est re-choisie : la période d'avant le 10/11 n'a jamais servi à les choisir."""
     import data
-    from concurrent.futures import ThreadPoolExecutor
     say = progress or (lambda *a: None)
     p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
-    rules = [("retenue", r) for r in RULES] + [("funding à juger", r) for r in RULES_FUNDING]
+    rules = [("retenue", r) for r in RULES]
     U, src = data.universe_for(top_n, only)
     syms = [s for s in U.crypto.tolist() if s != "BTC"]
     warm = 7 * D1 + 300; n = days * D1 + warm + H
@@ -645,27 +567,24 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
     btc, _ = data.candles("BTC", RULES_TF, n, src)
     if btc is None: return None
     start = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
-    E, B, cover, done = [], [], {"fund": 0, "spot": 0, "n": 0}, 0
+    E, B, cover, done = [], [], {"spot": 0, "n": 0}, 0
     for b0 in range(0, len(syms), batch):
         part = syms[b0:b0 + batch]
         D = data.many_candles(part, RULES_TF, n, src, workers=batch)
-        with ThreadPoolExecutor(batch) as pool:
-            FU = dict(zip(part, pool.map(lambda s: flows.gate_funding_hist(s, start - pd.Timedelta(days=8)), part)))
         for s in part:
             done += 1
-            say(0.02 + 0.96 * done / len(syms), f"{s} ({done}/{len(syms)}) : bougies M5, funding, règles…")
+            say(0.02 + 0.96 * done / len(syms), f"{s} ({done}/{len(syms)}) : bougies M5, règles…")
             if s not in D: continue
             df = D[s][0]
             if len(df) < warm + 500: continue
             df = setups.enrich(df)
             h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
             X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
-            C, have = features(df, btc, {"fund": FU.get(s)}, p)    # pas de stats Gate (OI, long/short) : ~1 mois d'historique
+            C, have = features(df, btc, p)
             ok = (np.arange(len(df)) >= warm) & (df.index >= start)
-            cover["n"] += 1; cover["fund"] += have["fund"][ok].mean() > 0.5; cover["spot"] += have["spot"][ok].mean() > 0.5
+            cover["n"] += 1; cover["spot"] += have["spot"][ok].mean() > 0.5
             bc = btc.close.reindex(df.index).ffill().to_numpy()
             for ri, (_v, r) in enumerate(rules):
-                if any(GROUP[c] in ("oi", "foule") for c in r): continue
                 av = ok.copy()
                 for c in r:
                     if GROUP[c] in DATA: av &= have[DATA[GROUP[c]]]
@@ -673,11 +592,11 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                 k, R, W = outcome_at(df, X, e, H)
                 E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, **_extras(df, X, k, H, bc, p)}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
-            B.append(pd.DataFrame({"t": df.index[k], "R": R, "fund": have["fund"][k], "spot": have["spot"][k], "coin": s}))
+            B.append(pd.DataFrame({"t": df.index[k], "R": R, "spot": have["spot"][k], "coin": s}))
         del D
     say(1.0, "Terminé")
     E = pd.concat(E, ignore_index=True).dropna(subset=["R"]) if E else pd.DataFrame(columns=["règle", "t", "coin", "R", "W"])
-    B = pd.concat(B, ignore_index=True).dropna(subset=["R"]) if B else pd.DataFrame(columns=["t", "R", "fund", "spot", "coin"])
+    B = pd.concat(B, ignore_index=True).dropna(subset=["R"]) if B else pd.DataFrame(columns=["t", "R", "spot", "coin"])
     memes, msrc = data.meme_coins()
     E["meme"] = E.coin.isin(memes); B["meme"] = B.coin.isin(memes)
     return dict(E=E, B=B, rules=rules, days=days, cover=cover, start=start, n_coins=cover["n"],
@@ -696,8 +615,6 @@ def longtest_table(L):
     B = B.assign(per=_period(B.t), q=B.t.dt.tz_convert("Europe/Paris").dt.to_period("Q").astype(str))
     out = []
     for ri, (v, r) in enumerate(L["rules"]):
-        if any(GROUP[c] in ("oi", "foule") for c in r):
-            out.append({"série": v, "règle": " + ".join(r), "verdict": "⚪ non testable (OI / long-short Gate : ~1 mois d'historique)"}); continue
         x = E[E["règle"] == ri]
         need = {DATA[GROUP[c]] for c in r if GROUP[c] in DATA}
         b = B
@@ -733,7 +650,7 @@ def longtest_text(L, T):
     L_ = [f"Test long des règles · M5 · stop large · {L['days']} j ({f(L['start'])} → aujourd'hui) · {L['n_coins']} cryptos",
           f"Les règles ont été CHOISIES entre le {f(CHOICE[0])} et le {f(CHOICE[1])}. Tout ce qui est AVANT n'a jamais servi : "
           "c'est le vrai test. € pour 10 € risqués, frais compris, n = épisodes de 4 h.",
-          f"Données : funding Gate sur ≥ la moitié de la période pour {c['fund']}/{c['n']} cryptos, achats spot pour {c['spot']}/{c['n']}. "
+          f"Données : achats spot sur ≥ la moitié de la période pour {c['spot']}/{c['n']} cryptos. "
           "Attention : les cryptos testées sont celles du top ACTUEL (celles qui ont disparu ne sont pas dedans).",
           f"Meme coins ({L.get('meme_src', '?')}) dans le test : {', '.join(L.get('memes', [])) or 'aucun'}.", ""]
     for _, r in T.iterrows():

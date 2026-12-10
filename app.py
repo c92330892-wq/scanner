@@ -224,7 +224,8 @@ with tab4:
     with st.container(border=True):
         st.markdown("**🧩 Combinaisons de conditions**")
         st.caption("Teste toutes les combinaisons cohérentes (1, 2 ou 3 conditions) : force contre BTC, tendance, cassure, RSI, volume, "
-                   "achats spot, funding, foule long/short, positions ouvertes, compression, double signal. Pour chaque entrée : "
+                   "achats spot, compression, double signal, croisement EMA (funding, foule long/short, positions ouvertes et "
+                   "tendances H1/H4 retirés : déjà testés, rien de mieux que le hasard). Pour chaque entrée : "
                    "objectif +X % ou stop −X/2 % en 12 h (X adapté à chaque crypto), frais compris, en € pour 10 € risqués. "
                    "Les meilleures sont choisies sur les 60 % les plus anciens de l'historique puis vérifiées sur les 40 % récents, "
                    "jamais vus pendant le choix. Comparé à « entrer au hasard ». Stop large = stop d'au moins 2 % gardé 24 h : "
