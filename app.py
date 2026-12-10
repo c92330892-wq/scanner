@@ -620,6 +620,33 @@ with tab4:
                 st.markdown("**✅ Aucune combinaison ne bat le hasard sur les deux périodes.**")
             st.code(combos.text(*CB_) + "\n\n" + combos.forward_text(combos.forward(V_)), language=None)
     with st.container(border=True):
+        st.markdown("**📅 Test long des règles retenues**")
+        st.caption("Rejoue SANS les re-choisir les 10 règles du 10/12 matin (v1) et les 4 candidates « plus fort que BTC 24 h » (v2) "
+                   "sur jusqu'à un an de M5. Les règles ont été choisies sur 10/11 → 10/12 : tout ce qui est avant n'a jamais servi, "
+                   "c'est le vrai test. Les règles avec OI ou long/short Gate ne sont pas testables (≈ 1 mois d'historique). "
+                   "Long : garde l'écran allumé pendant le calcul (≈ 5 à 15 min).")
+        lt1, lt2 = st.columns(2)
+        lt_days = lt1.radio("Historique", [90, 180, 365], index=2, horizontal=True, key="lt_days", format_func=lambda d: f"{d} j")
+        lt_n = lt2.radio("Cryptos", [30, 50, 100], index=1, horizontal=True, key="lt_n")
+        if st.button("📅 Lancer le test long", key="lt_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                L_ = combos.longtest(lt_days, lt_n, lambda f, t: bar.progress(min(f, 1.0), t))
+                st.session_state.res_lt = (L_, combos.longtest_table(L_) if L_ else pd.DataFrame())
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        LT_ = st.session_state.get("res_lt")
+        if LT_:
+            L_, T_ = LT_
+            if len(T_) and "€ avant" in T_:
+                st.dataframe(pd.DataFrame({"verdict": T_["verdict"], "série": T_["série"], "règle": T_["règle"],
+                                           "€ avant (jamais vu)": [f"{a_:+.2f} ± {b_:.2f}" if pd.notna(a_) else "–"
+                                                                   for a_, b_ in zip(T_["€ avant"], T_["marge ±€"])],
+                                           "hasard": T_["hasard avant €"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "–"),
+                                           "épisodes": T_["épisodes avant"]}), hide_index=True, width="stretch")
+            st.code(combos.longtest_text(L_, T_), language=None)
+    with st.container(border=True):
         st.markdown("**🧭 Zones H1/H4 + déclencheur**")
         st.caption("Rejoue les pumps suivis d'un retour sur le 0,5 – 0,618 (zones H1 et H4), avec deux entrées : ordre limite au 0,618 "
                    "(stop sous le 0,786) ou déclencheur EMA20 > EMA50 dans l'unité choisie (M5 : 20 j, M15 : 60 j). « hasard % » = la chance "

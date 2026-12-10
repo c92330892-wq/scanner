@@ -496,3 +496,142 @@ def live_text(T, fmt=lambda v: f"{v:.6g}"):
                  f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %) · vs BTC 4 h {r['vs BTC 4 h']:+.1f} / "
                  f"24 h {r['vs BTC 24 h']:+.1f} pts" + (" · ⚠️ allumée avec le marché" if r["marché"] else ""))
     return "\n".join(L)
+
+
+# ---------------- test long des règles retenues (sans les re-choisir) ----------------
+# Candidats v2 (10/12 après-midi, test compté en épisodes) : les 4 seules combinaisons positives sur les DEUX périodes,
+# toutes construites sur « plus fort que BTC 24 h ». Pas encore utilisées dans 🧩 Candidats.
+RULES_V2 = [
+    ("plus fort que BTC 24 h", "BTC en baisse 4 h", "funding négatif"),
+    ("plus fort que BTC 24 h", "RSI < 35", "volume ×3"),
+    ("plus fort que BTC 24 h", "BTC en baisse 4 h", "RSI < 35"),
+    ("plus fort que BTC 4 h", "plus fort que BTC 24 h", "BTC en baisse 4 h"),
+]
+assert all(n in GROUP for r in RULES_V2 for n in r)
+CHOICE = (pd.Timestamp("2026-11-10", tz="UTC"), pd.Timestamp("2026-12-10 08:00", tz="UTC"))   # période où elles ont été choisies
+BASE_STEP = 6          # hasard : une bougie M5 sur 6 (toutes les 30 min), assez pour une moyenne fiable
+
+
+def outcome_at(df, X, idx, H):
+    """Comme outcome(), mais seulement aux bougies idx (beaucoup moins de mémoire sur un an de M5)."""
+    hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
+    idx = np.asarray(idx, dtype=int); idx = idx[idx + H < len(cl)]
+    R = np.full(len(idx), np.nan); W = np.full(len(idx), np.nan)
+    for a in range(0, len(idx), 5000):                         # par paquets : 5000 × 288 bougies au plus en mémoire
+        k = idx[a:a + 5000]; x = X[k][:, None] / 100; c = cl[k][:, None]
+        j = k[:, None] + np.arange(1, H + 1)[None, :]
+        up = hi[j] >= c * (1 + x); dn = lo[j] <= c * (1 - x / 2)
+        fu = np.where(up.any(1), up.argmax(1), H); fd = np.where(dn.any(1), dn.argmax(1), H)
+        w = np.where(fu < fd, 1.0, np.where(fd < H, -1.0, 0.0)); stop = X[k] / 200
+        r = np.where(w == 1, 2.0, np.where(w == -1, -1.0, (cl[k + H] / cl[k] - 1) / stop))
+        R[a:a + 5000], W[a:a + 5000] = r - FEE / stop, w
+    bad = ~np.isfinite(X[idx]); R[bad] = np.nan; W[bad] = np.nan
+    return idx, R, W
+
+
+def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
+    """Rejoue les règles figées (v1) et les candidates v2 sur `days` jours de M5, crypto par crypto (mémoire faible).
+    Aucune règle n'est re-choisie : la période d'avant le 10/11 n'a jamais servi à les choisir."""
+    import data
+    from concurrent.futures import ThreadPoolExecutor
+    say = progress or (lambda *a: None)
+    p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
+    rules = [("v1", r) for r in RULES] + [("v2", r) for r in RULES_V2]
+    U, src = data.universe_for(top_n, only)
+    syms = [s for s in U.crypto.tolist() if s != "BTC"]
+    warm = 7 * D1 + 300; n = days * D1 + warm + H
+    say(0.01, "BTC M5 sur toute la période…")
+    btc, _ = data.candles("BTC", RULES_TF, n, src)
+    if btc is None: return None
+    start = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
+    E, B, cover, done = [], [], {"fund": 0, "spot": 0, "n": 0}, 0
+    for b0 in range(0, len(syms), batch):
+        part = syms[b0:b0 + batch]
+        D = data.many_candles(part, RULES_TF, n, src, workers=batch)
+        with ThreadPoolExecutor(batch) as pool:
+            FU = dict(zip(part, pool.map(lambda s: flows.gate_funding(s), part)))
+        for s in part:
+            done += 1
+            say(0.02 + 0.96 * done / len(syms), f"{s} ({done}/{len(syms)}) : bougies M5, funding, règles…")
+            if s not in D: continue
+            df = D[s][0]
+            if len(df) < warm + 500: continue
+            df = setups.enrich(df)
+            h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
+            X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
+            C, have = features(df, btc, {"fund": FU.get(s)}, p)    # pas de stats Gate (OI, long/short) : ~1 mois d'historique
+            ok = (np.arange(len(df)) >= warm) & (df.index >= start)
+            cover["n"] += 1; cover["fund"] += have["fund"][ok].mean() > 0.5; cover["spot"] += have["spot"][ok].mean() > 0.5
+            for ri, (_v, r) in enumerate(rules):
+                if any(GROUP[c] in ("oi", "foule") for c in r): continue
+                av = ok.copy()
+                for c in r:
+                    if GROUP[c] in DATA: av &= have[DATA[GROUP[c]]]
+                e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
+                k, R, W = outcome_at(df, X, e, H)
+                E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W}))
+            k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
+            B.append(pd.DataFrame({"t": df.index[k], "R": R, "fund": have["fund"][k], "spot": have["spot"][k]}))
+        del D
+    say(1.0, "Terminé")
+    E = pd.concat(E, ignore_index=True).dropna(subset=["R"]) if E else pd.DataFrame(columns=["règle", "t", "coin", "R", "W"])
+    B = pd.concat(B, ignore_index=True).dropna(subset=["R"]) if B else pd.DataFrame(columns=["t", "R", "fund", "spot"])
+    return dict(E=E, B=B, rules=rules, days=days, cover=cover, start=start, n_coins=cover["n"])
+
+
+def _period(t):
+    return np.where(t < CHOICE[0], "avant", np.where(t < CHOICE[1], "choix", "après"))
+
+
+def longtest_table(L):
+    """Par règle : résultat AVANT la période de choix (jamais vu), pendant, et par trimestre."""
+    E, B = L["E"], L["B"]
+    if not len(E): return pd.DataFrame()
+    E = E.assign(per=_period(E.t), ep=E.t.dt.floor(EP), q=E.t.dt.tz_convert("Europe/Paris").dt.to_period("Q").astype(str))
+    B = B.assign(per=_period(B.t), q=B.t.dt.tz_convert("Europe/Paris").dt.to_period("Q").astype(str))
+    out = []
+    for ri, (v, r) in enumerate(L["rules"]):
+        if any(GROUP[c] in ("oi", "foule") for c in r):
+            out.append({"série": v, "règle": " + ".join(r), "verdict": "⚪ non testable (OI / long-short Gate : ~1 mois d'historique)"}); continue
+        x = E[E["règle"] == ri]
+        need = {DATA[GROUP[c]] for c in r if GROUP[c] in DATA}
+        b = B
+        for d in need: b = b[b[d]]
+        row = {"série": v, "règle": " + ".join(r)}
+        a = x[x.per == "avant"]
+        ep = a.groupby("ep").R.mean().to_numpy()
+        nn, m, base, se, verdict = _stats(ep, b[b.per == "avant"].R.to_numpy())
+        row.update({"verdict": verdict, "épisodes avant": nn, "trades avant": len(a), "€ avant": m * 10, "marge ±€": 2 * se * 10,
+                    "hasard avant €": base * 10, "objectif avant %": (a.W == 1).mean() * 100 if len(a) else np.nan})
+        for per in ("choix", "après"):
+            y = x[x.per == per]; row[f"€ {per}"] = y.groupby("ep").R.mean().mean() * 10 if len(y) else np.nan; row[f"n {per}"] = len(y)
+        qs = []
+        for q, y in x.groupby("q"):
+            bq = b[b.q == q].R.mean() * 10
+            qs.append(f"{q} {y.groupby('ep').R.mean().mean() * 10:+.1f} (hasard {bq:+.1f}, n {len(y)})")
+        row["trimestres"] = " · ".join(qs)
+        out.append(row)
+    return pd.DataFrame(out)
+
+
+def longtest_text(L, T):
+    if L is None: return "Échec : pas de données BTC."
+    if not len(T): return "Aucune entrée sur la période."
+    f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m/%y")
+    c = L["cover"]
+    L_ = [f"Test long des règles · M5 · stop large · {L['days']} j ({f(L['start'])} → aujourd'hui) · {L['n_coins']} cryptos",
+          f"Les règles ont été CHOISIES entre le {f(CHOICE[0])} et le {f(CHOICE[1])}. Tout ce qui est AVANT n'a jamais servi : "
+          "c'est le vrai test. € pour 10 € risqués, frais compris, n = épisodes de 4 h.",
+          f"Données : funding Gate sur ≥ la moitié de la période pour {c['fund']}/{c['n']} cryptos, achats spot pour {c['spot']}/{c['n']}. "
+          "Attention : les cryptos testées sont celles du top ACTUEL (celles qui ont disparu ne sont pas dedans).", ""]
+    for _, r in T.iterrows():
+        if "épisodes avant" not in r or pd.isna(r.get("épisodes avant")):
+            L_.append(f"[{r['série']}] {r['règle']} : {r['verdict']}"); continue
+        if not r["trades avant"] and not r["n choix"] and not r["n après"]:
+            L_.append(f"⚪ [{r['série']}] {r['règle']} : aucune entrée sur la période"); continue
+        L_.append(f"{r['verdict']} · [{r['série']}] {r['règle']}")
+        L_.append(f"   AVANT (jamais vu) : {r['€ avant']:+.2f} € ± {r['marge ±€']:.2f} (n {r['épisodes avant']:.0f} épisodes / "
+                  f"{r['trades avant']:.0f} trades, objectif {r['objectif avant %']:.0f} %) · hasard {r['hasard avant €']:+.2f} €")
+        L_.append(f"   choix {r['€ choix']:+.2f} € (n {r['n choix']:.0f} trades) · après le 10/12 {r['€ après']:+.2f} € (n {r['n après']:.0f} trades)")
+        L_.append(f"   par trimestre : {r['trimestres']}")
+    return "\n".join(L_)
