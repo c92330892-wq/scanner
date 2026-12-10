@@ -115,7 +115,7 @@ with tab1:
                          help="DOGE, PEPE, BANANAS31… (catégorie « meme » de CoinGecko + liste de secours).")
     with st.container(border=True):
         st.markdown("**🧩 Candidats maintenant**")
-        st.caption("Les 2 règles validées sur un an de M5 jamais vu (test long du 10/12) : une crypto **plus forte que BTC sur 24 h** "
+        st.caption("Les 2 règles validées sur un an de M5 jamais vu (test long du 10/12, top 50 par volume) : une crypto **plus forte que BTC sur 24 h** "
                    "(+5 points) qui fait une chute brutale en M5, **RSI < 35 avec volume ×3**, ou **RSI < 35 pendant que BTC baisse** "
                    "(−1 % sur 4 h). En haut, « à prendre » : signal de moins de 2 h encore valable ; en dessous, le suivi de tous les signaux des 24 dernières heures (un trade ouvert ne disparaît pas). Entrée au marché, vente limite "
                    "à l'objectif (+4 % mini), alarme au stop (−2 % mini), 24 h max. Objectif atteint ~ 1 fois sur 3 : beaucoup de petites "
@@ -123,7 +123,7 @@ with tab1:
         if st.button("🧩 Chercher les candidats", key="cl_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
-                st.session_state.res_cl = combos.live(100, lambda f, t: bar.progress(min(f, 1.0), t),      # testé sur le top 100
+                st.session_state.res_cl = combos.live(combos.LIVE_TOP, lambda f, t: bar.progress(min(f, 1.0), t),   # validé sur le top 50
                                                       only=MY if ML_ON else None, no_memes=NO_MEME)
             except Exception as e:
                 st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
@@ -240,7 +240,7 @@ with tab4:
             st.code(combos.text(*CB_) + "\n\n" + combos.forward_text(combos.forward(V_)), language=None)
     with st.container(border=True):
         st.markdown("**📅 Test long des règles retenues**")
-        st.caption("Rejoue SANS les re-choisir les 2 règles retenues (🔎 Candidats) et les 5 règles « funding négatif » encore à juger, "
+        st.caption("Rejoue SANS les re-choisir les 2 règles retenues (🔎 Candidats), "
                    "sur jusqu'à un an de M5. Les règles ont été choisies sur 10/11 → 10/12 : tout ce qui est avant n'a jamais servi, "
                    "c'est le vrai test. "
                    "Long : garde l'écran allumé pendant le calcul (≈ 5 à 15 min).")

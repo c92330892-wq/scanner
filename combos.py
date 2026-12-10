@@ -370,14 +370,9 @@ RULES = [
     ("plus fort que BTC 24 h", "RSI < 35", "volume ×3"),           # +1,20 € ± 1,04 sur 11 mois jamais vus, positive chaque trimestre
     ("plus fort que BTC 24 h", "BTC en baisse 4 h", "RSI < 35"),   # +1,14 € ± 1,63, positive chaque trimestre
 ]
-# règles « funding négatif » du 10/12 matin : pas encore jugeables sur un an (historique de funding trop court). Test long seulement.
-RULES_FUNDING = [
-    ("cassure du plus haut 24 h", "spot acheteur 1 h", "funding négatif"),
-    ("plus fort que BTC 24 h", "spot acheteur 1 h", "funding négatif"),
-    ("plus fort que BTC 24 h", "BTC en baisse 4 h", "funding négatif"),
-    ("plus fort que BTC 4 h", "plus fort que BTC 24 h", "funding négatif"),
-    ("BTC en baisse 4 h", "EMA20 > EMA50", "funding négatif"),
-]
+# Les règles « funding négatif » du 10/12 matin ont été jugées sur un an (top 50 et top 100) : au niveau du hasard → abandonnées.
+RULES_FUNDING = []
+LIVE_TOP = 50      # test long : +1,1 € (top 50) contre ≈ 0 € pour les cryptos 51 à 100 → on ne scanne que le top 50
 assert all(n in GROUP for r in RULES + RULES_FUNDING for n in r)
 assert all(len({GROUP[n] for n in r}) == len(r) for r in RULES + RULES_FUNDING)
 
