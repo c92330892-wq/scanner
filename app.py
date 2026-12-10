@@ -561,14 +561,18 @@ with tab4:
                    "achats spot, funding, foule long/short, positions ouvertes, compression, double signal. Pour chaque entrée : "
                    "objectif +X % ou stop −X/2 % en 12 h (X adapté à chaque crypto), frais compris, en € pour 10 € risqués. "
                    "Les meilleures sont choisies sur les 60 % les plus anciens de l'historique puis vérifiées sur les 40 % récents, "
-                   "jamais vus pendant le choix. Comparé à « entrer au hasard ». M15, quelques minutes.")
-        cb1, cb2 = st.columns(2)
-        cb_days = cb1.radio("Historique", [30, 60], index=1, horizontal=True, key="cb_days", format_func=lambda d: f"{d} jours")
-        cb_k = cb2.radio("Conditions max", [2, 3], index=1, horizontal=True, key="cb_k")
+                   "jamais vus pendant le choix. Comparé à « entrer au hasard ». Stop large = stop d'au moins 2 % gardé 24 h : "
+                   "les frais pèsent 4 fois moins qu'avec un stop serré. M5 : 30 jours, plusieurs minutes.")
+        cb1, cb2, cb3, cb4 = st.columns(4)
+        cb_tf = cb1.radio("Entrée", ["5m", "15m"], horizontal=True, key="cb_tf", format_func=lambda k: TFN[k])
+        cb_stop = cb2.radio("Stop", ["large", "serré"], horizontal=True, key="cb_stop")
+        cb_days = cb3.radio("Historique", {"5m": [20, 30], "15m": [30, 60]}[cb_tf], index=1, horizontal=True, key=f"cb_days_{cb_tf}",
+                            format_func=lambda d: f"{d} j")
+        cb_k = cb4.radio("Conditions max", [2, 3], index=1, horizontal=True, key="cb_k")
         if st.button("🧩 Tester toutes les combinaisons", key="cb_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
             try:
-                V_ = combos.collect(v_n, cb_days, lambda f, t: bar.progress(min(f, 1.0), t), only=v_only)
+                V_ = combos.collect(v_n, cb_days, lambda f, t: bar.progress(min(f, 1.0), t), only=v_only, tf=cb_tf, stop=cb_stop)
                 bar.progress(1.0, "Test des combinaisons…")
                 st.session_state.res_cb = (V_, combos.evaluate(V_, max_k=cb_k))
             except Exception as e:
@@ -577,12 +581,15 @@ with tab4:
         CB_ = st.session_state.get("res_cb")
         if CB_:
             V_, E_ = CB_
-            if len(E_["table"]):
-                T_ = E_["table"]
+            T_ = E_.get("both")
+            if T_ is not None and len(T_):
+                st.markdown("**✅ Battent le hasard sur les deux périodes**")
                 st.dataframe(pd.DataFrame({"verdict": T_["verdict"], "combinaison": T_["combinaison"],
                                            "€ récent": [f"{a_:+.2f} ± {b_:.2f}" for a_, b_ in zip(T_["€ vérif"], T_["marge ±€"])],
                                            "hasard": T_["hasard vérif €"].map("{:+.2f}".format), "cas": T_["n vérif"],
                                            "objectif %": T_["objectif atteint %"].round(0)}), hide_index=True, width="stretch")
+            elif len(E_["table"]):
+                st.markdown("**✅ Aucune combinaison ne bat le hasard sur les deux périodes.**")
             st.code(combos.text(*CB_), language=None)
     with st.container(border=True):
         st.markdown("**🧭 Zones H1/H4 + déclencheur**")

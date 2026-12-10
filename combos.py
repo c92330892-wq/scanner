@@ -23,11 +23,16 @@ import flows
 import setups
 from monsetup import FEE, detect_double
 
-TF, BAR = "15m", 15
-H = 48            # 12 h de suivi
-GAP = 16          # 4 h minimum entre deux entrées d'une même crypto et d'une même combinaison
 TRAIN = 0.6
-H1, H4, D1 = 4, 16, 96
+# stop « serré » : X ≥ 1 % (stop ≥ 0,5 %), suivi 12 h · « large » : X ≥ 4 % (stop ≥ 2 %, les frais pèsent 4 × moins), suivi 24 h
+STOPS = {"serré": dict(xmin=1.0, hours=12), "large": dict(xmin=4.0, hours=24)}
+
+
+def params(tf, stop="serré"):
+    """Durées en nombre de bougies pour l'unité tf (5m ou 15m)."""
+    bar = {"5m": 5, "15m": 15}[tf]; k = 60 // bar
+    return dict(tf=tf, bar=bar, H1=k, H4=4 * k, D1=24 * k, GAP=4 * k, H=STOPS[stop]["hours"] * k,
+                xmin=STOPS[stop]["xmin"], stop=stop)
 
 # (groupe, nom, description) : deux conditions d'un même groupe ne sont jamais combinées
 CONDS = [
@@ -68,11 +73,12 @@ def _asof(s, t):
     return v
 
 
-def outcome(df, X):
+def outcome(df, X, H):
     """Pour une entrée à chaque clôture : (R net de frais, issue). 1 R = le stop. Issue 1 = objectif +X % atteint avant
     le stop −X/2 % (R = +2), −1 = stop (R = −1), 0 = ni l'un ni l'autre en 12 h (R = résultat à 12 h).
     Bougie qui touche les deux : stop (prudent). NaN si le suivi de 12 h n'est pas complet ou X inconnu."""
     hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
+    X = np.asarray(X, dtype=float)
     n = len(cl); R = np.full(n, np.nan); W = np.full(n, np.nan)
     m = n - H
     if m <= 0: return R, W
@@ -89,10 +95,11 @@ def outcome(df, X):
     return R, W
 
 
-def features(df, btc, F):
+def features(df, btc, F, p):
     """Conditions (booléens) et disponibilité des données pour une crypto. df enrichi (EMA, RSI, ATR)."""
     n = len(df); cl = df.close.to_numpy(); hi = df.high.to_numpy(); vol = df.volume.to_numpy()
-    E = {p: df[f"EMA{p}"].to_numpy() for p in (20, 50, 100, 200)}
+    H1, H4, D1 = p["H1"], p["H4"], p["D1"]
+    E = {q: df[f"EMA{q}"].to_numpy() for q in (20, 50, 100, 200)}
     A = df.ATR.to_numpy(); r = df.RSI.to_numpy()
     ret = lambda a, k: np.r_[np.full(k, np.nan), a[k:] / a[:-k] - 1] * 100
     b = btc.close.reindex(df.index).ffill().to_numpy() if btc is not None else np.full(n, np.nan)
@@ -120,7 +127,7 @@ def features(df, btc, F):
         n4 = ((2 * bv - vv) / vv * 100).to_numpy()
         C.update({"spot acheteur 1 h": n1 >= 10, "spot acheteur 4 h": n4 >= 5, "spot vendeur 4 h": n4 <= -5})
         have["spot"] = np.isfinite(n4)
-    T = df.index + pd.Timedelta(minutes=BAR)            # clôture de la bougie
+    T = df.index + pd.Timedelta(minutes=p["bar"])            # clôture de la bougie
     fu = _asof(F.get("fund") if F else None, T)
     C.update({"funding négatif": fu <= -0.01, "funding très négatif": fu <= -0.05})
     have["fund"] = np.isfinite(fu)
@@ -143,16 +150,17 @@ def features(df, btc, F):
     return C, have
 
 
-def collect(top_n=100, days=60, progress=None, only=None):
+def collect(top_n=100, days=60, progress=None, only=None, tf="15m", stop="serré"):
     import data
+    p = params(tf, stop); H, H1, D1 = p["H"], p["H1"], p["D1"]
     say = progress or (lambda *a: None)
     say(0.02, "Liste des cryptos…")
     U, src = data.universe_for(top_n, only)
     syms = U.crypto.tolist()
     need = syms + (["BTC"] if "BTC" not in syms else [])
     warm = 7 * D1 + 300
-    D = data.many_candles(need, TF, days * D1 + warm + H, src,
-                          progress=lambda i, k: say(0.03 + 0.45 * i / k, f"Historique M15 {i}/{k}"))
+    D = data.many_candles(need, tf, days * D1 + warm + H, src,
+                          progress=lambda i, k: say(0.03 + 0.45 * i / k, f"Historique {tf} {i}/{k}"))
     t0 = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days + 9)
     FL = flows.fetch_all([s for s in syms if s in D], t0, korea=False,
                          progress=lambda i, k: say(0.5 + 0.4 * i / k, f"Futures Gate (funding, long/short, OI) {i}/{k}"))
@@ -165,9 +173,9 @@ def collect(top_n=100, days=60, progress=None, only=None):
         if len(df) < warm + 200: continue
         df = setups.enrich(df)
         h1 = (df.close / df.close.shift(H1) - 1).abs() * 100
-        X = np.maximum(1.0, 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
-        R, W = outcome(df, X)
-        C, have = features(df, btc, FL.get(s))
+        X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
+        R, W = outcome(df, X, H)
+        C, have = features(df, btc, FL.get(s), p)
         keep = np.arange(len(df)) >= warm                  # indicateurs « chauds » (EMA200, médianes sur 7 jours)
         keep &= df.index >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
         P = pd.DataFrame({k: v[keep] for k, v in C.items()})
@@ -175,14 +183,14 @@ def collect(top_n=100, days=60, progress=None, only=None):
         P["R"], P["W"], P["X"], P["t"], P["coin"] = R[keep], W[keep], X[keep], df.index[keep], cid
         parts.append(P)
     say(1.0, "Terminé")
-    if not parts: return dict(rows=pd.DataFrame(), syms=syms, days=days)
+    if not parts: return dict(rows=pd.DataFrame(), syms=syms, days=days, p=p)
     rows = pd.concat(parts, ignore_index=True)
     cut = rows.t.quantile(TRAIN)
     rows["train"] = rows.t < cut
-    return dict(rows=rows, syms=syms, days=days, cut=cut, n_coins=rows.coin.nunique())
+    return dict(rows=rows, syms=syms, days=days, cut=cut, n_coins=rows.coin.nunique(), p=p)
 
 
-def _entries(m, coin):
+def _entries(m, coin, GAP):
     """Indices des entrées : 1re bougie où m devient vrai, au plus une toutes les GAP bougies par crypto."""
     prev = np.r_[False, m[:-1]] & (np.r_[-1, coin[:-1]] == coin)
     e = np.flatnonzero(m & ~prev)
@@ -224,7 +232,7 @@ def evaluate(V, max_k=3, min_train=40, top=15):
     for c in combos:
         m = M[c[0]].copy(); av = need[c[0]].copy()
         for n in c[1:]: m &= M[n]; av &= need[n]
-        e = _entries(m, coin)
+        e = _entries(m, coin, V["p"]["GAP"])
         et, ev = e[tr[e]], e[~tr[e]]
         if len(et) < min_train: continue
         rt, bt = R[et], R[av & tr]
@@ -236,20 +244,25 @@ def evaluate(V, max_k=3, min_train=40, top=15):
     good = 0
     for r in res:
         n, m, b, se, _ = _stats(R[r["ev"]], R[r["av"] & ~tr])
-        r["vt"] = n >= 20 and np.isfinite(se) and m - b >= 2 * se
+        r["vt"] = bool(n >= 20 and np.isfinite(se) and m - b >= 2 * se)
+        r["win"] = r["vt"] and m > 0
         good += r["vt"]
     kept = len(res)
+    strong = [r for r in res if np.isfinite(r["t"]) and r["t"] >= 2]     # battaient nettement le hasard au choix
+    res_all = res
     res = sorted(res, key=lambda r: -np.nan_to_num(r["t"], nan=-1e9))[:top]
-    out = []
-    for r in res:
+    def row(r):
         ev = r["ev"]
         n, m, b, se, v = _stats(R[ev], R[r["av"] & ~tr])
-        out.append({"verdict": v, "combinaison": " + ".join(r["c"]), "n choix": len(r["et"]), "€ choix": r["rt"] * 10,
+        return {"verdict": v, "combinaison": " + ".join(r["c"]), "n choix": len(r["et"]), "€ choix": r["rt"] * 10,
                     "hasard choix €": r["bt"] * 10, "n vérif": n, "€ vérif": m * 10, "marge ±€": 2 * se * 10,
                     "hasard vérif €": b * 10, "objectif atteint %": (W[ev] == 1).mean() * 100 if n else np.nan,
                     "stop %": (W[ev] == -1).mean() * 100 if n else np.nan,
-                    "cryptos": len(set(coin[ev])), "jours": len(set(day[ev]))})
-    return dict(table=pd.DataFrame(out), tested=len(combos), kept=kept, good=good,
+                    "cryptos": len(set(coin[ev])), "jours": len(set(day[ev]))}
+    both = sorted([r for r in strong if r["vt"]], key=lambda r: -R[r["ev"]].mean())[:10]
+    return dict(table=pd.DataFrame([row(r) for r in res]), both=pd.DataFrame([row(r) for r in both]), tested=len(combos), kept=kept, good=good, strong=len(strong),
+                strong_ok=sum(r["vt"] for r in strong), strong_win=sum(r["win"] for r in strong),
+                win=sum(r["win"] for r in res_all), 
                 base_train=R[ok & tr].mean() * 10, base_test=R[ok & ~tr].mean() * 10)
 
 
@@ -259,16 +272,25 @@ def text(V, E):
     T = E["table"]
     f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m %Hh")
     exp = max(1, round(E["kept"] * 0.025))
-    L = [f"Combinaisons · M15 · {V['days']} j · {V['n_coins']} cryptos · {len(x):,} bougies".replace(",", " "),
+    p = V["p"]
+    L = [f"Combinaisons · {p['tf']} · stop {p['stop']} (≥ {p['xmin'] / 2:g} %, suivi {p['H'] // p['H1']} h) · {V['days']} j · {V['n_coins']} cryptos · {len(x):,} bougies".replace(f"{len(x):,}", f"{len(x):,}".replace(",", " ")),
          f"Choix sur {f(x.t.min())} → {f(V['cut'])} · vérification sur {f(V['cut'])} → {f(x.t.max())} (jamais vue pendant le choix)",
-         "Règle testée : achat à la clôture, objectif +X % (2 × le risque), stop −X/2 %, 12 h max ; X adapté à chaque crypto. "
+         f"Règle testée : achat à la clôture, objectif +X % (2 × le risque), stop −X/2 %, {p['H'] // p['H1']} h max ; X adapté à chaque crypto. "
          "€ = gain moyen par trade pour 10 € risqués, frais compris.",
          f"Entrer au hasard : {E['base_train']:+.2f} € (choix) / {E['base_test']:+.2f} € (vérif).",
          f"{E['tested']} combinaisons cohérentes, {E['kept']} avec assez de cas. En vérification, {E['good']} battent le hasard "
-         f"(la chance seule en donnerait ~{exp}).",
-         f"Les {len(T)} meilleures sur la période de choix, et ce qu'elles ont donné ensuite :"]
-    for _, r in T.iterrows():
-        L.append(f"{r.verdict} · {r.combinaison} : choix {r['€ choix']:+.2f} € (n {r['n choix']}, hasard {r['hasard choix €']:+.2f}) "
-                 f"→ vérif {r['€ vérif']:+.2f} € ± {r['marge ±€']:.2f} (n {r['n vérif']}, {r.cryptos} cryptos, {r.jours} jours, "
-                 f"objectif {r['objectif atteint %']:.0f} %, stop {r['stop %']:.0f} %) · hasard {r['hasard vérif €']:+.2f} €")
+         f"(la chance seule en donnerait ~{exp}), dont {E['win']} gagnent de l'argent.",
+         f"LE TEST QUI COMPTE : {E['strong']} battaient nettement le hasard au choix ; {E['strong_ok']} le battent encore en "
+         f"vérification (la chance seule : ~{max(1, round(E['strong'] * 0.025))}), dont {E['strong_win']} gagnent de l'argent.",
+         ""]
+    B = E.get("both", pd.DataFrame())
+    blocks = [(f"✅ Celles qui battent le hasard SUR LES DEUX PÉRIODES ({len(B)}, meilleures d'abord) :", B),
+              (f"Les {len(T)} meilleures sur la période de choix, et ce qu'elles ont donné ensuite :", T)]
+    for title, D_ in blocks:
+        L.append(title if len(D_) else "✅ Aucune combinaison ne bat le hasard sur les deux périodes.")
+        for _, r in D_.iterrows():
+                L.append(f"{r.verdict} · {r.combinaison} : choix {r['€ choix']:+.2f} € (n {r['n choix']}, hasard {r['hasard choix €']:+.2f}) "
+                     f"→ vérif {r['€ vérif']:+.2f} € ± {r['marge ±€']:.2f} (n {r['n vérif']}, {r.cryptos} cryptos, {r.jours} jours, "
+                     f"objectif {r['objectif atteint %']:.0f} %, stop {r['stop %']:.0f} %) · hasard {r['hasard vérif €']:+.2f} €")
+        L.append("")
     return "\n".join(L)
