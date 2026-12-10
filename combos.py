@@ -40,12 +40,12 @@ CONDS = [
     ("force24", "plus fort que BTC 24 h", "variation sur 24 h ≥ celle de BTC + 5 points"),
     ("btc", "BTC en hausse 4 h", "BTC a monté sur les 4 dernières heures"),
     ("btc", "BTC en baisse 4 h", "BTC a baissé de plus de 1 % sur 4 h"),
-    ("ema200", "au-dessus de l'EMA200", "clôture M15 au-dessus de l'EMA200"),
-    ("ema2050", "EMA20 > EMA50", "EMA20 au-dessus de l'EMA50 (M15)"),
+    ("ema200", "au-dessus de l'EMA200", "clôture au-dessus de l'EMA200 (unité d'entrée)"),
+    ("ema2050", "EMA20 > EMA50", "EMA20 au-dessus de l'EMA50 (unité d'entrée)"),
     ("cassure", "cassure du plus haut 4 h", "clôture au-dessus du plus haut des 4 h précédentes"),
     ("cassure", "cassure du plus haut 24 h", "clôture au-dessus du plus haut des 24 h précédentes"),
-    ("rsi", "RSI > 60", "RSI M15 au-dessus de 60"),
-    ("rsi", "RSI < 35", "RSI M15 sous 35 (survendu)"),
+    ("rsi", "RSI > 60", "RSI (unité d'entrée) au-dessus de 60"),
+    ("rsi", "RSI < 35", "RSI (unité d'entrée) sous 35 (survendu)"),
     ("vol", "volume ×3", "volume de la bougie ≥ 3 × la normale"),
     ("vol", "volume 4 h ×2", "volume des 4 dernières heures ≥ 2 × la normale"),
     ("comp", "compression EMA", "EMA 20/50/100/200 resserrées (écart ≤ 2 ATR)"),
@@ -60,9 +60,21 @@ CONDS = [
     ("foule", "foule acheteuse", "L/S Gate > 1,5"),
     ("oi", "OI en hausse 4 h", "positions ouvertes + 3 % sur 4 h"),
     ("oi", "OI en baisse 4 h", "positions ouvertes − 3 % sur 4 h"),
+    # grandes unités : calculées uniquement sur des bougies H1 / H4 déjà CLÔTURÉES au moment de l'entrée
+    ("tH1", "tendance H1 haussière", "EMA 20 > 50 > 100 en H1"),
+    ("tH1", "tendance H1 baissière", "EMA 20 < 50 < 100 en H1"),
+    ("tH4", "tendance H4 haussière", "EMA 20 > 50 > 100 en H4"),
+    ("tH4", "tendance H4 baissière", "EMA 20 < 50 < 100 en H4"),
+    ("e200H1", "au-dessus de l'EMA200 H1", "dernière clôture H1 au-dessus de l'EMA200 H1"),
+    ("e200H4", "au-dessus de l'EMA200 H4", "dernière clôture H4 au-dessus de l'EMA200 H4"),
+    ("rsiH1", "RSI H1 > 60", "RSI H1 au-dessus de 60"),
+    ("rsiH1", "RSI H1 < 40", "RSI H1 sous 40"),
 ]
+HTF = {"1h": 60, "4h": 240}
+HTF_WARM = 200
 GROUP = {n: g for g, n, _ in CONDS}
-DATA = {"spot": "spot", "fund": "fund", "foule": "gate", "oi": "gate"}     # conditions qui demandent des données en plus
+DATA = {"spot": "spot", "fund": "fund", "foule": "gate", "oi": "gate",
+        "tH1": "htf", "tH4": "htf", "e200H1": "htf", "e200H4": "htf", "rsiH1": "htf"}     # conditions qui demandent des données en plus
 
 
 def _asof(s, t):
@@ -96,7 +108,19 @@ def outcome(df, X, H):
     return R, W
 
 
-def features(df, btc, F, p):
+def _htf_cols(h, minutes, T):
+    """Valeurs des indicateurs de la grande unité h (enrichie) connues à chaque instant T : seulement les bougies
+    dont la clôture (ouverture + durée) est ≤ T. Renvoie {colonne: tableau aligné sur T}."""
+    out = {}
+    if h is None or len(h) < HTF_WARM + 10: return None
+    h = h.iloc[HTF_WARM:]                                      # EMA200 pas encore « chaude » sur les 200 premières bougies
+    end = h.index + pd.Timedelta(minutes=minutes)
+    for c in ("close", "EMA20", "EMA50", "EMA100", "EMA200", "RSI"):
+        out[c] = _asof(pd.Series(h[c].to_numpy(), index=end), T)
+    return out
+
+
+def features(df, btc, F, p, htf=None):
     """Conditions (booléens) et disponibilité des données pour une crypto. df enrichi (EMA, RSI, ATR)."""
     n = len(df); cl = df.close.to_numpy(); hi = df.high.to_numpy(); vol = df.volume.to_numpy()
     H1, H4, D1 = p["H1"], p["H4"], p["D1"]
@@ -122,7 +146,18 @@ def features(df, btc, F, p):
         "volume ×3": vol >= 3 * vmed, "volume 4 h ×2": v4.to_numpy() >= 2 * v4med,
         "compression EMA": spread <= 2, "double signal": dbl, "croisement EMA": crs,
     }
-    have = {"spot": False, "fund": np.zeros(n, bool), "gate": np.zeros(n, bool)}
+    have = {"spot": False, "fund": np.zeros(n, bool), "gate": np.zeros(n, bool), "htf": np.zeros(n, bool)}
+    Tc = df.index + pd.Timedelta(minutes=p["bar"])             # clôture de chaque bougie d'entrée
+    G = {k: _htf_cols((htf or {}).get(k), m, Tc) for k, m in HTF.items()}
+    if G["1h"] is not None and G["4h"] is not None:
+        a, b4_ = G["1h"], G["4h"]
+        C.update({"tendance H1 haussière": (a["EMA20"] > a["EMA50"]) & (a["EMA50"] > a["EMA100"]),
+                  "tendance H1 baissière": (a["EMA20"] < a["EMA50"]) & (a["EMA50"] < a["EMA100"]),
+                  "tendance H4 haussière": (b4_["EMA20"] > b4_["EMA50"]) & (b4_["EMA50"] > b4_["EMA100"]),
+                  "tendance H4 baissière": (b4_["EMA20"] < b4_["EMA50"]) & (b4_["EMA50"] < b4_["EMA100"]),
+                  "au-dessus de l'EMA200 H1": a["close"] > a["EMA200"], "au-dessus de l'EMA200 H4": b4_["close"] > b4_["EMA200"],
+                  "RSI H1 > 60": a["RSI"] > 60, "RSI H1 < 40": a["RSI"] < 40})
+        have["htf"] = np.isfinite(a["EMA200"]) & np.isfinite(b4_["EMA200"])
     if "buy_usd" in df and df.buy_usd.notna().mean() > 0.9:
         bv, vv = df.buy_usd.rolling(H1).sum(), df.vol_usd.rolling(H1).sum()
         n1 = ((2 * bv - vv) / vv * 100).to_numpy()
@@ -164,9 +199,13 @@ def collect(top_n=100, days=60, progress=None, only=None, tf="15m", stop="serré
     warm = 7 * D1 + 300
     D = data.many_candles(need, tf, days * D1 + warm + H, src,
                           progress=lambda i, k: say(0.03 + 0.45 * i / k, f"Historique {tf} {i}/{k}"))
+    ok_s = [s for s in syms if s in D]
+    DH = {k: data.many_candles(ok_s, k, (days + 9) * 1440 // m + HTF_WARM + 50, src,
+                               progress=lambda i, j, k=k: say(0.48 + 0.07 * i / j, f"Historique {k.upper()} {i}/{j}"))
+          for k, m in HTF.items()}
     t0 = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days + 9)
-    FL = flows.fetch_all([s for s in syms if s in D], t0, korea=False,
-                         progress=lambda i, k: say(0.5 + 0.4 * i / k, f"Futures Gate (funding, long/short, OI) {i}/{k}"))
+    FL = flows.fetch_all(ok_s, t0, korea=False,
+                         progress=lambda i, k: say(0.62 + 0.3 * i / k, f"Futures Gate (funding, long/short, OI) {i}/{k}"))
     btc = D["BTC"][0] if "BTC" in D else None
     say(0.92, "Calcul des conditions…")
     parts = []
@@ -178,11 +217,12 @@ def collect(top_n=100, days=60, progress=None, only=None, tf="15m", stop="serré
         h1 = (df.close / df.close.shift(H1) - 1).abs() * 100
         X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
         R, W = outcome(df, X, H)
-        C, have = features(df, btc, FL.get(s), p)
+        htf = {k: setups.enrich(DH[k][s][0]) for k in HTF if s in DH[k]}
+        C, have = features(df, btc, FL.get(s), p, htf)
         keep = np.arange(len(df)) >= warm                  # indicateurs « chauds » (EMA200, médianes sur 7 jours)
         keep &= df.index >= pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
         P = pd.DataFrame({k: v[keep] for k, v in C.items()})
-        P["_spot"], P["_fund"], P["_gate"] = have["spot"][keep], have["fund"][keep], have["gate"][keep]
+        P["_spot"], P["_fund"], P["_gate"], P["_htf"] = have["spot"][keep], have["fund"][keep], have["gate"][keep], have["htf"][keep]
         P["R"], P["W"], P["X"], P["t"], P["coin"] = R[keep], W[keep], X[keep], df.index[keep], cid
         parts.append(P)
     say(1.0, "Terminé")
