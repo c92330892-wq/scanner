@@ -21,7 +21,7 @@ import pandas as pd
 
 import flows
 import setups
-from monsetup import FEE, detect_double
+from monsetup import FEE, detect_cross, detect_double
 
 TRAIN = 0.6
 # stop « serré » : X ≥ 1 % (stop ≥ 0,5 %), suivi 12 h · « large » : X ≥ 4 % (stop ≥ 2 %, les frais pèsent 4 × moins), suivi 24 h
@@ -50,6 +50,7 @@ CONDS = [
     ("vol", "volume 4 h ×2", "volume des 4 dernières heures ≥ 2 × la normale"),
     ("comp", "compression EMA", "EMA 20/50/100/200 resserrées (écart ≤ 2 ATR)"),
     ("setup", "double signal", "ton setup double signal vient de se déclencher"),
+    ("setup", "croisement EMA", "ton setup EMA serrées + croisement (EMA20 au-dessus des 50/100/200) vient de se déclencher"),
     ("spot", "spot acheteur 1 h", "achats − ventes au marché ≥ +10 % du volume sur 1 h (Binance)"),
     ("spot", "spot acheteur 4 h", "achats − ventes au marché ≥ +5 % du volume sur 4 h (Binance)"),
     ("spot", "spot vendeur 4 h", "achats − ventes au marché ≤ −5 % sur 4 h"),
@@ -110,6 +111,8 @@ def features(df, btc, F, p):
     spread = (np.max(list(E.values()), axis=0) - np.min(list(E.values()), axis=0)) / A
     dbl = np.zeros(n, bool)
     for s in detect_double(df): dbl[s["conf"]] = True
+    crs = np.zeros(n, bool)
+    for s in detect_cross(df): crs[s["conf"]] = True
     C = {
         "plus fort que BTC 4 h": c4 - b4 >= 2, "plus fort que BTC 24 h": c24 - b24 >= 5,
         "BTC en hausse 4 h": b4 > 0, "BTC en baisse 4 h": b4 < -1,
@@ -117,7 +120,7 @@ def features(df, btc, F, p):
         "cassure du plus haut 4 h": cl > hh4, "cassure du plus haut 24 h": cl > hh24,
         "RSI > 60": r > 60, "RSI < 35": r < 35,
         "volume ×3": vol >= 3 * vmed, "volume 4 h ×2": v4.to_numpy() >= 2 * v4med,
-        "compression EMA": spread <= 2, "double signal": dbl,
+        "compression EMA": spread <= 2, "double signal": dbl, "croisement EMA": crs,
     }
     have = {"spot": False, "fund": np.zeros(n, bool), "gate": np.zeros(n, bool)}
     if "buy_usd" in df and df.buy_usd.notna().mean() > 0.9:
@@ -293,4 +296,120 @@ def text(V, E):
                      f"→ vérif {r['€ vérif']:+.2f} € ± {r['marge ±€']:.2f} (n {r['n vérif']}, {r.cryptos} cryptos, {r.jours} jours, "
                      f"objectif {r['objectif atteint %']:.0f} %, stop {r['stop %']:.0f} %) · hasard {r['hasard vérif €']:+.2f} €")
         L.append("")
+    return "\n".join(L)
+
+
+# ---------------- règles retenues le 10/12 (test M5, stop large, 30 j, 99 cryptos) ----------------
+# Les 10 combinaisons qui battaient le hasard sur les deux périodes. FIGÉES : on ne les change plus, pour pouvoir
+# vérifier honnêtement sur des données qui n'existaient pas quand on les a choisies.
+FROZEN = pd.Timestamp("2026-12-10 08:00", tz="UTC")
+RULES_TF, RULES_STOP = "5m", "large"
+RULES = [
+    ("plus fort que BTC 4 h", "BTC en baisse 4 h", "OI en baisse 4 h"),
+    ("plus fort que BTC 4 h", "spot vendeur 4 h", "foule vendeuse"),
+    ("plus fort que BTC 4 h", "RSI > 60", "OI en baisse 4 h"),
+    ("cassure du plus haut 24 h", "spot acheteur 1 h", "funding négatif"),
+    ("plus fort que BTC 24 h", "spot acheteur 1 h", "funding négatif"),
+    ("plus fort que BTC 24 h", "BTC en baisse 4 h", "funding négatif"),
+    ("plus fort que BTC 4 h", "plus fort que BTC 24 h", "funding négatif"),
+    ("BTC en baisse 4 h", "EMA20 > EMA50", "funding négatif"),
+    ("volume 4 h ×2", "spot acheteur 4 h", "funding négatif"),
+    ("plus fort que BTC 4 h", "compression EMA", "OI en baisse 4 h"),
+]
+assert all(n in GROUP for r in RULES for n in r) and all(len({GROUP[n] for n in r}) == len(r) for r in RULES)
+
+
+def _rule_mask(C, r):
+    m = C[r[0]].copy()
+    for n in r[1:]: m = m & C[n]
+    return m
+
+
+def forward(V):
+    """Résultat des règles figées sur les bougies postérieures au choix (FROZEN) : le vrai test."""
+    x = V["rows"]; p = V.get("p", {})
+    if not len(x) or p.get("tf") != RULES_TF or p.get("stop") != RULES_STOP: return None
+    R = x.R.to_numpy(); ok = np.isfinite(R); new = (x.t >= FROZEN).to_numpy() & ok
+    coin = x.coin.to_numpy(); W = x.W.to_numpy()
+    out, alle = [], []
+    for r in RULES:
+        m = np.ones(len(x), bool)
+        for n in r: m &= x[n].to_numpy()
+        e = _entries(m & ok, coin, p["GAP"]); e = e[new[e]]
+        alle.append(e)
+        out.append({"règle": " + ".join(r), "n": len(e), "€": R[e].mean() * 10 if len(e) else np.nan,
+                    "objectif %": (W[e] == 1).mean() * 100 if len(e) else np.nan})
+    e = np.unique(np.concatenate(alle)) if alle else np.array([], int)
+    n, m, b, se, v = _stats(R[e], R[new])
+    return dict(table=pd.DataFrame(out), n=n, m=m * 10, base=b * 10, marge=2 * se * 10, verdict=v,
+                win=(W[e] == 1).mean() * 100 if n else np.nan, since=FROZEN, last=x.t[new].max() if new.any() else None)
+
+
+def forward_text(Fw):
+    if Fw is None: return "Suivi des règles du 10/12 : relance le test en M5, stop large, pour le voir."
+    f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m %Hh")
+    if not Fw["n"]: return f"Suivi des règles du 10/12 : aucune alerte depuis {f(Fw['since'])} (ou suivi de 24 h pas encore terminé)."
+    L = [f"SUIVI DES RÈGLES FIGÉES LE 10/12 (données neuves {f(Fw['since'])} → {f(Fw['last'])}, suivi 24 h terminé) :",
+         f"{Fw['verdict']} · toutes règles : {Fw['m']:+.2f} € ± {Fw['marge']:.2f} pour 10 € risqués (n {Fw['n']}, objectif {Fw['win']:.0f} %) "
+         f"· hasard {Fw['base']:+.2f} €"]
+    for _, r in Fw["table"].iterrows():
+        L.append(f"  {r['règle']} : " + (f"{r['€']:+.2f} € (n {r.n}, objectif {r['objectif %']:.0f} %)" if r.n else "aucune alerte"))
+    return "\n".join(L)
+
+
+def live(top_n=100, progress=None, only=None, fresh_h=2):
+    """Cryptos où une règle figée s'est allumée dans les `fresh_h` dernières heures (bougies M5 clôturées)."""
+    import data
+    say = progress or (lambda *a: None)
+    p = params(RULES_TF, RULES_STOP)
+    U, src = data.universe_for(top_n, only)
+    syms = U.crypto.tolist()
+    need = syms + (["BTC"] if "BTC" not in syms else [])
+    n = 7 * p["D1"] + 400
+    D = data.many_candles(need, RULES_TF, n, src, progress=lambda i, k: say(0.05 + 0.5 * i / k, f"Bougies M5 {i}/{k}"))
+    FL = flows.fetch_all([s for s in syms if s in D], pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=30), korea=False,
+                         progress=lambda i, k: say(0.55 + 0.4 * i / k, f"Futures Gate {i}/{k}"))
+    btc = D["BTC"][0] if "BTC" in D else None
+    rows = []
+    for s in syms:
+        if s not in D or s == "BTC" and "BTC" not in U.crypto.values: continue
+        df, price = D[s]
+        if len(df) < 4 * p["D1"]: continue
+        df = setups.enrich(df)
+        h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
+        X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * p["D1"], min_periods=3 * p["D1"]).median()).to_numpy()
+        C, _ = features(df, btc, FL.get(s), p)
+        last = len(df) - 1; lo = last - fresh_h * p["H1"] + 1
+        for r in RULES:
+            m = _rule_mask(C, r)
+            if not m[last]: continue                            # doit être encore vraie à la dernière clôture
+            on = np.flatnonzero(m[lo:last + 1] & ~np.r_[False, m[:-1]][lo:last + 1])
+            if not len(on): continue                            # allumée avant la fenêtre : trop tard
+            k = lo + on[-1]
+            if not np.isfinite(X[k]): continue
+            e = df.close.iat[k]; x = X[k]
+            hi, lo_ = df.high.iloc[k + 1:].max(), df.low.iloc[k + 1:].min()
+            etat = ("❌ stop déjà touché" if k < last and lo_ <= e * (1 - x / 200) else
+                  "✅ objectif déjà atteint" if k < last and hi >= e * (1 + x / 100) else
+                  "⚠️ déjà parti" if price > e * (1 + x / 400) else "🟢 encore valable")
+            rows.append({"état": etat, "crypto": s, "règle": " + ".join(r), "allumée": df.index[k] + pd.Timedelta(minutes=p["bar"]),
+                         "entrée": e, "objectif": e * (1 + x / 100), "stop": e * (1 - x / 200), "objectif %": x,
+                         "prix": price, "écart %": (price / e - 1) * 100})
+    say(1.0, "Terminé")
+    if not rows: return pd.DataFrame()
+    T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
+    # une ligne par crypto : la règle la plus récente, avec le nombre de règles allumées
+    cnt = T.groupby("crypto").règle.transform("count")
+    T["règles"] = cnt
+    return T.drop_duplicates("crypto").reset_index(drop=True)
+
+
+def live_text(T, fmt=lambda v: f"{v:.6g}"):
+    now = pd.Timestamp.now(tz="Europe/Paris").strftime("%d/%m %H:%M")
+    if not len(T): return f"Candidats {now} : aucune règle allumée dans les 2 dernières heures."
+    L = [f"Candidats {now} (règles du 10/12, M5, stop large) :"]
+    for _, r in T.iterrows():
+        L.append(f"{r['état']} · {r.crypto} · {r['règle']} ({r['règles']} règle(s)) · allumée {r['allumée'].tz_convert('Europe/Paris'):%H:%M} · "
+                 f"entrée {fmt(r['entrée'])} · objectif {fmt(r.objectif)} (+{r['objectif %']:.1f} %) · stop {fmt(r.stop)} "
+                 f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %)")
     return "\n".join(L)

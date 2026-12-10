@@ -356,6 +356,29 @@ with tab1:
         if S.get("erreurs"):
             st.caption(f"{len(S['erreurs'])} crypto(s) ignorée(s) (données incomplètes).")
 
+    with st.container(border=True):
+        st.markdown("**🧩 Candidats maintenant** (règles testées le 10/12)")
+        st.caption("Les 10 combinaisons qui ont battu le hasard sur les deux périodes du test M5 (en résumé : crypto plus forte que BTC "
+                   "+ funding négatif, ou positions futures qui se ferment). Liste les cryptos où une règle s'est allumée dans les 2 dernières "
+                   "heures. Entrée au marché, vente limite à l'objectif, alarme au stop (tu n'as pas d'ordre stop), 24 h max. "
+                   "Pas encore prouvé sur des données neuves : petite taille. Pas un conseil financier.")
+        if st.button("🧩 Chercher les candidats", key="cl_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_cl = combos.live(100, lambda f, t: bar.progress(min(f, 1.0), t),      # testé sur le top 100
+                                                      only=MY if st.session_state.get("m_n") == ML else None)
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        CL_ = st.session_state.get("res_cl")
+        if CL_ is not None:
+            if len(CL_):
+                st.dataframe(pd.DataFrame({"état": CL_["état"], "crypto": CL_.crypto,
+                                           "allumée": CL_["allumée"].dt.tz_convert(TZ).dt.strftime("%H:%M"),
+                                           "entrée": CL_["entrée"].map(fp), "objectif": CL_.objectif.map(fp), "stop": CL_.stop.map(fp),
+                                           "prix": CL_.prix.map(fp), "règle": CL_["règle"]}), hide_index=True, width="stretch")
+            st.code(combos.live_text(CL_, fp), language=None)
+
 # ======================= ANALYSE =======================
 with tab2:
     st.markdown("### 📊 Analyse d'une crypto")
@@ -590,7 +613,7 @@ with tab4:
                                            "objectif %": T_["objectif atteint %"].round(0)}), hide_index=True, width="stretch")
             elif len(E_["table"]):
                 st.markdown("**✅ Aucune combinaison ne bat le hasard sur les deux périodes.**")
-            st.code(combos.text(*CB_), language=None)
+            st.code(combos.text(*CB_) + "\n\n" + combos.forward_text(combos.forward(V_)), language=None)
     with st.container(border=True):
         st.markdown("**🧭 Zones H1/H4 + déclencheur**")
         st.caption("Rejoue les pumps suivis d'un retour sur le 0,5 – 0,618 (zones H1 et H4), avec deux entrées : ordre limite au 0,618 "
