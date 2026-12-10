@@ -376,7 +376,12 @@ with tab1:
                 st.dataframe(pd.DataFrame({"état": CL_["état"], "crypto": CL_.crypto,
                                            "allumée": CL_["allumée"].dt.tz_convert(TZ).dt.strftime("%H:%M"),
                                            "entrée": CL_["entrée"].map(fp), "objectif": CL_.objectif.map(fp), "stop": CL_.stop.map(fp),
-                                           "prix": CL_.prix.map(fp), "règle": CL_["règle"]}), hide_index=True, width="stretch")
+                                           "prix": CL_.prix.map(fp), "vs BTC 24 h": CL_["vs BTC 24 h"].map("{:+.1f}".format),
+                                           "règle": CL_["règle"]}), hide_index=True, width="stretch")
+                if CL_.attrs.get("market_drop"):
+                    st.caption(f"⚠️ Signal de marché : {CL_.attrs['market_drop']} cryptos écartées (allumées toutes à la même bougie parce "
+                               "que BTC a bougé). Seules celles plus fortes que BTC restent. Elles forment un seul pari sur BTC : "
+                               "n'en prends qu'une ou deux.")
             st.code(combos.live_text(CL_, fp), language=None)
 
 # ======================= ANALYSE =======================
@@ -609,7 +614,7 @@ with tab4:
                 st.markdown("**✅ Battent le hasard sur les deux périodes**")
                 st.dataframe(pd.DataFrame({"verdict": T_["verdict"], "combinaison": T_["combinaison"],
                                            "€ récent": [f"{a_:+.2f} ± {b_:.2f}" for a_, b_ in zip(T_["€ vérif"], T_["marge ±€"])],
-                                           "hasard": T_["hasard vérif €"].map("{:+.2f}".format), "cas": T_["n vérif"],
+                                           "hasard": T_["hasard vérif €"].map("{:+.2f}".format), "épisodes": T_["n vérif"],
                                            "objectif %": T_["objectif atteint %"].round(0)}), hide_index=True, width="stretch")
             elif len(E_["table"]):
                 st.markdown("**✅ Aucune combinaison ne bat le hasard sur les deux périodes.**")

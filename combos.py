@@ -207,6 +207,16 @@ def _entries(m, coin, GAP):
     return e[keep]
 
 
+EP = "4h"     # des entrées de plusieurs cryptos dans la même tranche de 4 h = un seul épisode (souvent le même mouvement de BTC)
+
+
+def _episodes(e, R, ep):
+    """Résultat moyen par épisode (les entrées e regroupées par tranche de 4 h, toutes cryptos confondues)."""
+    if not len(e): return np.array([])
+    _u, inv = np.unique(ep[e], return_inverse=True)
+    return np.bincount(inv, R[e]) / np.bincount(inv)
+
+
 def _stats(r, b):
     """moyenne, marge (1 SE) et verdict d'un groupe d'entrées r face au hasard b (R)."""
     n = len(r); m = r.mean() if n else np.nan; base = b.mean() if len(b) else np.nan
@@ -227,6 +237,7 @@ def evaluate(V, max_k=3, min_train=40, top=15):
     R = x.R.to_numpy(); ok = np.isfinite(R)
     coin = x.coin.to_numpy(); tr = x.train.to_numpy(); W = x.W.to_numpy()
     day = x.t.dt.tz_convert("Europe/Paris").dt.date.to_numpy()
+    ep = x.t.dt.floor(EP).astype("int64").to_numpy()
     names = [n for _, n, _ in CONDS]
     M = {n: x[n].to_numpy() & ok for n in names}
     need = {n: (x["_" + DATA[GROUP[n]]].to_numpy() if GROUP[n] in DATA else np.ones(len(x), bool)) & ok for n in names}
@@ -238,7 +249,8 @@ def evaluate(V, max_k=3, min_train=40, top=15):
         e = _entries(m, coin, V["p"]["GAP"])
         et, ev = e[tr[e]], e[~tr[e]]
         if len(et) < min_train: continue
-        rt, bt = R[et], R[av & tr]
+        rt, bt = _episodes(et, R, ep), R[av & tr]
+        if len(rt) < 20: continue
         se = rt.std(ddof=1) / np.sqrt(len(rt))
         t = (rt.mean() - bt.mean()) / se if len(bt) and se > 0 else np.nan
         res.append(dict(c=c, et=et, ev=ev, av=av, t=t, rt=rt.mean(), bt=bt.mean() if len(bt) else np.nan))
@@ -246,7 +258,7 @@ def evaluate(V, max_k=3, min_train=40, top=15):
     # sur TOUTES les combinaisons retenues : combien battent le hasard en vérification (le hasard seul en donnerait ~2-3 %)
     good = 0
     for r in res:
-        n, m, b, se, _ = _stats(R[r["ev"]], R[r["av"] & ~tr])
+        n, m, b, se, _ = _stats(_episodes(r["ev"], R, ep), R[r["av"] & ~tr])
         r["vt"] = bool(n >= 20 and np.isfinite(se) and m - b >= 2 * se)
         r["win"] = r["vt"] and m > 0
         good += r["vt"]
@@ -256,13 +268,14 @@ def evaluate(V, max_k=3, min_train=40, top=15):
     res = sorted(res, key=lambda r: -np.nan_to_num(r["t"], nan=-1e9))[:top]
     def row(r):
         ev = r["ev"]
-        n, m, b, se, v = _stats(R[ev], R[r["av"] & ~tr])
-        return {"verdict": v, "combinaison": " + ".join(r["c"]), "n choix": len(r["et"]), "€ choix": r["rt"] * 10,
+        n, m, b, se, v = _stats(_episodes(ev, R, ep), R[r["av"] & ~tr])
+        return {"verdict": v, "combinaison": " + ".join(r["c"]), "n choix": len(r["et"]), "ép choix": len(set(ep[r["et"]])),
+                "€ choix": r["rt"] * 10, "trades vérif": len(ev),
                     "hasard choix €": r["bt"] * 10, "n vérif": n, "€ vérif": m * 10, "marge ±€": 2 * se * 10,
                     "hasard vérif €": b * 10, "objectif atteint %": (W[ev] == 1).mean() * 100 if n else np.nan,
                     "stop %": (W[ev] == -1).mean() * 100 if n else np.nan,
                     "cryptos": len(set(coin[ev])), "jours": len(set(day[ev]))}
-    both = sorted([r for r in strong if r["vt"]], key=lambda r: -R[r["ev"]].mean())[:10]
+    both = sorted([r for r in strong if r["vt"]], key=lambda r: -_episodes(r["ev"], R, ep).mean())[:10]
     return dict(table=pd.DataFrame([row(r) for r in res]), both=pd.DataFrame([row(r) for r in both]), tested=len(combos), kept=kept, good=good, strong=len(strong),
                 strong_ok=sum(r["vt"] for r in strong), strong_win=sum(r["win"] for r in strong),
                 win=sum(r["win"] for r in res_all), 
@@ -279,7 +292,8 @@ def text(V, E):
     L = [f"Combinaisons · {p['tf']} · stop {p['stop']} (≥ {p['xmin'] / 2:g} %, suivi {p['H'] // p['H1']} h) · {V['days']} j · {V['n_coins']} cryptos · {len(x):,} bougies".replace(f"{len(x):,}", f"{len(x):,}".replace(",", " ")),
          f"Choix sur {f(x.t.min())} → {f(V['cut'])} · vérification sur {f(V['cut'])} → {f(x.t.max())} (jamais vue pendant le choix)",
          f"Règle testée : achat à la clôture, objectif +X % (2 × le risque), stop −X/2 %, {p['H'] // p['H1']} h max ; X adapté à chaque crypto. "
-         "€ = gain moyen par trade pour 10 € risqués, frais compris.",
+         "€ = gain moyen pour 10 € risqués, frais compris. Plusieurs cryptos dans la même tranche de 4 h = UN épisode "
+         "(souvent le même mouvement de BTC) : n = nombre d'épisodes, c'est lui qui compte pour la marge d'erreur.",
          f"Entrer au hasard : {E['base_train']:+.2f} € (choix) / {E['base_test']:+.2f} € (vérif).",
          f"{E['tested']} combinaisons cohérentes, {E['kept']} avec assez de cas. En vérification, {E['good']} battent le hasard "
          f"(la chance seule en donnerait ~{exp}), dont {E['win']} gagnent de l'argent.",
@@ -292,8 +306,9 @@ def text(V, E):
     for title, D_ in blocks:
         L.append(title if len(D_) else "✅ Aucune combinaison ne bat le hasard sur les deux périodes.")
         for _, r in D_.iterrows():
-                L.append(f"{r.verdict} · {r.combinaison} : choix {r['€ choix']:+.2f} € (n {r['n choix']}, hasard {r['hasard choix €']:+.2f}) "
-                     f"→ vérif {r['€ vérif']:+.2f} € ± {r['marge ±€']:.2f} (n {r['n vérif']}, {r.cryptos} cryptos, {r.jours} jours, "
+                L.append(f"{r.verdict} · {r.combinaison} : choix {r['€ choix']:+.2f} € (n {r['ép choix']} épisodes / {r['n choix']} trades, "
+                     f"hasard {r['hasard choix €']:+.2f}) → vérif {r['€ vérif']:+.2f} € ± {r['marge ±€']:.2f} (n {r['n vérif']} épisodes / "
+                     f"{r['trades vérif']} trades, {r.cryptos} cryptos, {r.jours} jours, "
                      f"objectif {r['objectif atteint %']:.0f} %, stop {r['stop %']:.0f} %) · hasard {r['hasard vérif €']:+.2f} €")
         L.append("")
     return "\n".join(L)
@@ -330,18 +345,18 @@ def forward(V):
     x = V["rows"]; p = V.get("p", {})
     if not len(x) or p.get("tf") != RULES_TF or p.get("stop") != RULES_STOP: return None
     R = x.R.to_numpy(); ok = np.isfinite(R); new = (x.t >= FROZEN).to_numpy() & ok
-    coin = x.coin.to_numpy(); W = x.W.to_numpy()
+    coin = x.coin.to_numpy(); W = x.W.to_numpy(); ep = x.t.dt.floor(EP).astype("int64").to_numpy()
     out, alle = [], []
     for r in RULES:
         m = np.ones(len(x), bool)
         for n in r: m &= x[n].to_numpy()
         e = _entries(m & ok, coin, p["GAP"]); e = e[new[e]]
         alle.append(e)
-        out.append({"règle": " + ".join(r), "n": len(e), "€": R[e].mean() * 10 if len(e) else np.nan,
+        out.append({"règle": " + ".join(r), "n": len(e), "ép": len(set(ep[e])), "€": _episodes(e, R, ep).mean() * 10 if len(e) else np.nan,
                     "objectif %": (W[e] == 1).mean() * 100 if len(e) else np.nan})
     e = np.unique(np.concatenate(alle)) if alle else np.array([], int)
-    n, m, b, se, v = _stats(R[e], R[new])
-    return dict(table=pd.DataFrame(out), n=n, m=m * 10, base=b * 10, marge=2 * se * 10, verdict=v,
+    n, m, b, se, v = _stats(_episodes(e, R, ep), R[new])
+    return dict(table=pd.DataFrame(out), n=n, trades=len(e), m=m * 10, base=b * 10, marge=2 * se * 10, verdict=v,
                 win=(W[e] == 1).mean() * 100 if n else np.nan, since=FROZEN, last=x.t[new].max() if new.any() else None)
 
 
@@ -350,11 +365,14 @@ def forward_text(Fw):
     f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m %Hh")
     if not Fw["n"]: return f"Suivi des règles du 10/12 : aucune alerte depuis {f(Fw['since'])} (ou suivi de 24 h pas encore terminé)."
     L = [f"SUIVI DES RÈGLES FIGÉES LE 10/12 (données neuves {f(Fw['since'])} → {f(Fw['last'])}, suivi 24 h terminé) :",
-         f"{Fw['verdict']} · toutes règles : {Fw['m']:+.2f} € ± {Fw['marge']:.2f} pour 10 € risqués (n {Fw['n']}, objectif {Fw['win']:.0f} %) "
+         f"{Fw['verdict']} · toutes règles : {Fw['m']:+.2f} € ± {Fw['marge']:.2f} pour 10 € risqués (n {Fw['n']} épisodes / {Fw['trades']} trades, objectif {Fw['win']:.0f} %) "
          f"· hasard {Fw['base']:+.2f} €"]
     for _, r in Fw["table"].iterrows():
-        L.append(f"  {r['règle']} : " + (f"{r['€']:+.2f} € (n {r.n}, objectif {r['objectif %']:.0f} %)" if r.n else "aucune alerte"))
+        L.append(f"  {r['règle']} : " + (f"{r['€']:+.2f} € ({r['ép']} épisodes / {r.n} trades, objectif {r['objectif %']:.0f} %)" if r.n else "aucune alerte"))
     return "\n".join(L)
+
+
+MARKET_N, TOP_LIVE = 5, 5
 
 
 def live(top_n=100, progress=None, only=None, fresh_h=2):
@@ -379,7 +397,10 @@ def live(top_n=100, progress=None, only=None, fresh_h=2):
         h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
         X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * p["D1"], min_periods=3 * p["D1"]).median()).to_numpy()
         C, _ = features(df, btc, FL.get(s), p)
-        last = len(df) - 1; lo = last - fresh_h * p["H1"] + 1
+        cl = df.close.to_numpy(); last = len(df) - 1
+        bc = btc.close.reindex(df.index).ffill().to_numpy() if btc is not None else np.full(len(df), np.nan)
+        f4 = ((cl[-1] / cl[-1 - p["H4"]]) - (bc[-1] / bc[-1 - p["H4"]])) * 100
+        f24 = ((cl[-1] / cl[-1 - p["D1"]]) - (bc[-1] / bc[-1 - p["D1"]])) * 100; lo = last - fresh_h * p["H1"] + 1
         for r in RULES:
             m = _rule_mask(C, r)
             if not m[last]: continue                            # doit être encore vraie à la dernière clôture
@@ -394,22 +415,37 @@ def live(top_n=100, progress=None, only=None, fresh_h=2):
                   "⚠️ déjà parti" if price > e * (1 + x / 400) else "🟢 encore valable")
             rows.append({"état": etat, "crypto": s, "règle": " + ".join(r), "allumée": df.index[k] + pd.Timedelta(minutes=p["bar"]),
                          "entrée": e, "objectif": e * (1 + x / 100), "stop": e * (1 - x / 200), "objectif %": x,
-                         "prix": price, "écart %": (price / e - 1) * 100})
+                         "prix": price, "écart %": (price / e - 1) * 100, "vs BTC 4 h": f4, "vs BTC 24 h": f24})
     say(1.0, "Terminé")
     if not rows: return pd.DataFrame()
     T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
     # une ligne par crypto : la règle la plus récente, avec le nombre de règles allumées
-    cnt = T.groupby("crypto").règle.transform("count")
-    T["règles"] = cnt
-    return T.drop_duplicates("crypto").reset_index(drop=True)
+    T["règles"] = T.groupby("crypto").règle.transform("count")
+    T = T.drop_duplicates("crypto")
+    # signal de marché : beaucoup de cryptos allumées à la même bougie = c'est BTC qui a bougé, pas elles
+    T["marché"] = T.groupby("allumée").crypto.transform("count") >= MARKET_N
+    strong = (T["vs BTC 4 h"] >= 2) | (T["vs BTC 24 h"] >= 5)
+    n_all, drop = len(T), int((T.marché & ~strong).sum())
+    T = T[~T.marché | strong].copy()
+    T["_ok"] = T["état"].str.startswith("🟢")
+    T = T.sort_values(["_ok", "règles", "vs BTC 24 h"], ascending=False).drop(columns="_ok")
+    T.attrs.update(total=n_all, market_drop=drop, hidden=max(0, len(T) - TOP_LIVE))
+    out = T.head(TOP_LIVE).reset_index(drop=True); out.attrs = dict(T.attrs)
+    return out
 
 
 def live_text(T, fmt=lambda v: f"{v:.6g}"):
     now = pd.Timestamp.now(tz="Europe/Paris").strftime("%d/%m %H:%M")
     if not len(T): return f"Candidats {now} : aucune règle allumée dans les 2 dernières heures."
-    L = [f"Candidats {now} (règles du 10/12, M5, stop large) :"]
+    a = T.attrs
+    L = [f"Candidats {now} (règles du 10/12, M5, stop large) : {a.get('total', len(T))} cryptos allumées"
+         + (f", dont {a['market_drop']} écartées (⚠️ signal de marché : {MARKET_N}+ cryptos à la même bougie, c'est BTC qui a bougé, "
+            f"pas elles ; seules les plus fortes que BTC restent)" if a.get("market_drop") else "")
+         + (f" · {a['hidden']} autres moins bien classées non affichées" if a.get("hidden") else "") + ".",
+         f"Les {len(T)} meilleures (classées : encore valable, nombre de règles, force contre BTC sur 24 h) :"]
     for _, r in T.iterrows():
         L.append(f"{r['état']} · {r.crypto} · {r['règle']} ({r['règles']} règle(s)) · allumée {r['allumée'].tz_convert('Europe/Paris'):%H:%M} · "
                  f"entrée {fmt(r['entrée'])} · objectif {fmt(r.objectif)} (+{r['objectif %']:.1f} %) · stop {fmt(r.stop)} "
-                 f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %)")
+                 f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %) · vs BTC 4 h {r['vs BTC 4 h']:+.1f} / "
+                 f"24 h {r['vs BTC 24 h']:+.1f} pts" + (" · ⚠️ allumée avec le marché" if r["marché"] else ""))
     return "\n".join(L)
