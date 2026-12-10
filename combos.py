@@ -519,6 +519,48 @@ def outcome_at(df, X, idx, H, with_exit=False):
     return (idx, R, W, OUT) if with_exit else (idx, R, W)
 
 
+# ---- sorties à comparer : objectif et stop en multiples de X (l'objectif actuel, ≥ 4 %), + stops « sous le dernier creux » ----
+TGT_MULT = [0.5, 0.75, 1.0, 1.5, 2.0, 2.5, None]          # None = pas d'objectif : sortie au bout de 24 h
+STP_MULT = [0.25, 0.5, 0.75, 1.0, "creux24h"]            # creux24h : sous le plus bas des 24 h (−0,2 %), là où la force a commencé
+# (« sous le creux de la dernière heure » a été essayé : l'entrée se fait AU creux, ce stop tombait presque toujours à 0,5 %)
+STP_MIN = 0.5                                             # un stop « creux » n'est jamais à moins de 0,5 % de l'entrée
+
+
+def _gname(t, sm):
+    return f"g_{t}_{sm}"
+
+
+def _exit_grid(df, X, k, H, p):
+    """Pour chaque entrée k, le résultat (R net de frais, 1 R = la distance du stop) de chaque couple objectif / stop.
+    Même règle que le test : bougie qui touche les deux = stop ; sinon sortie à la clôture au bout de H bougies.
+    Aussi : montée max (mfe) et baisse max (mae) en % pendant les 24 h, sans tenir compte d'aucun stop."""
+    hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
+    out = {_gname(t, sm): np.full(len(k), np.nan) for t in TGT_MULT for sm in STP_MULT}
+    out.update(mfe=np.full(len(k), np.nan), mae=np.full(len(k), np.nan), stop_creux24h=np.full(len(k), np.nan))
+    for i, j in enumerate(k):
+        if j + H >= len(cl) or j < p["D1"] or not np.isfinite(X[j]): continue
+        e = cl[j]; h = hi[j + 1:j + H + 1]; l = lo[j + 1:j + H + 1]; end = cl[j + H]
+        out["mfe"][i] = (h.max() / e - 1) * 100; out["mae"][i] = (l.min() / e - 1) * 100
+        stops = {}
+        for sm in STP_MULT:
+            if sm == "creux24h": sp = min(lo[j - p["D1"] + 1:j + 1].min() * 0.998, e * (1 - STP_MIN / 100))
+            else: sp = e * (1 - X[j] * sm / 100)
+            stops[sm] = sp
+        out["stop_creux24h"][i] = (1 - stops["creux24h"] / e) * 100
+        for sm, sp in stops.items():
+            frac = 1 - sp / e
+            hit_s = np.flatnonzero(l <= sp); fs = hit_s[0] if len(hit_s) else H
+            for t in TGT_MULT:
+                if t is None: ft = H
+                else:
+                    hit_t = np.flatnonzero(h >= e * (1 + X[j] * t / 100)); ft = hit_t[0] if len(hit_t) else H
+                if fs < H and fs <= ft: r = -1.0                                   # stop d'abord (ou même bougie : prudent)
+                elif ft < H: r = X[j] * t / 100 / frac
+                else: r = (end / e - 1) / frac
+                out[_gname(t, sm)][i] = r - FEE / frac
+    return out
+
+
 CONF_WAIT = 24          # entrée « confirmée » : 1re clôture au-dessus de l'EMA20 dans les 2 h qui suivent le signal
 
 
@@ -595,8 +637,9 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                     if GROUP[c] in DATA: av &= have[DATA[GROUP[c]]]
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
                 k, R, W, OUT = outcome_at(df, X, e, H, with_exit=True)
-                E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W,
-                                       "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **_extras(df, X, k, H, bc, p)}))
+                E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, "X": X[k],
+                                       "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **_extras(df, X, k, H, bc, p),
+                                       **_exit_grid(df, X, k, H, p)}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
             B.append(pd.DataFrame({"t": df.index[k], "R": R, "spot": have["spot"][k], "coin": s}))
         del D
@@ -676,6 +719,38 @@ def longtest_text(L, T):
     return "\n".join(L_)
 
 
+def _exits_text(x, st):
+    """5) objectif / stop : choisis sur les 60 % les plus anciens des trades, vérifiés sur les 40 % récents."""
+    x = x.dropna(subset=[_gname(1.0, 0.5)])
+    if len(x) < 40: return ["  5) Objectif / stop : trop peu de trades."]
+    xm = float(np.nanmedian(x.X)); f1 = lambda v: f"{v:.1f}".replace(".0", "").replace(".", ",")
+    sd = {0.25: f1(.25 * xm), 0.5: f1(.5 * xm), 0.75: f1(.75 * xm), 1.0: f1(xm), "creux24h": f1(np.nanmedian(x.stop_creux24h))}
+    tl = lambda t: "pas d'objectif (vente à 24 h)" if t is None else f"objectif +{f1(t * xm)} %"
+    sl = lambda sm: f"stop sous le plus bas des 24 h (≈ −{sd[sm]} %, varie)" if sm == "creux24h" else f"stop −{sd[sm]} %"
+    cut = x.t.quantile(TRAIN); a, b = x[x.t < cut], x[x.t >= cut]
+    f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m/%y")
+    res = []
+    for t in TGT_MULT:
+        for sm in STP_MULT:
+            c = _gname(t, sm); ep = a.groupby("ep")[c].mean()
+            if len(ep) >= 20: res.append((ep.mean(), t, sm, c))
+    res.sort(key=lambda r: -r[0])
+    cur = _gname(1.0, 0.5)
+    L = [f"  5) Meilleurs objectif et stop ? (valeurs typiques de ces trades ; choisis sur {f(x.t.min())} → {f(cut)}, "
+         f"vérifiés sur {f(cut)} → {f(x.t.max())}, jamais vus pendant le choix ; {len(res)} couples testés)"]
+    L.append(f"     ACTUEL · {tl(1.0)} · {sl(0.5)} : choix {a.groupby('ep')[cur].mean().mean() * 10:+.2f} € → vérif {st(b, cur)}")
+    for m, t, sm, c in res[:5]:
+        if c == cur: continue
+        L.append(f"     {tl(t)} · {sl(sm)} : choix {m * 10:+.2f} € → vérif {st(b, c)}")
+    L.append(f"     le moins bon au choix : {tl(res[-1][1])} · {sl(res[-1][2])} : choix {res[-1][0] * 10:+.2f} €")
+    mf, ma = x.mfe, x.mae
+    L.append("     montée max dans les 24 h après l'entrée (part des trades) : "
+             + " · ".join(f"≥ +{v} % : {(mf >= v).mean() * 100:.0f} %" for v in (2, 3, 4, 6, 10)))
+    L.append(f"     monté à +3 % mais jamais à +4 % : {((mf >= 3) & (mf < 4)).mean() * 100:.0f} % des trades")
+    L.append("     baisse max dans les 24 h : " + " · ".join(f"≤ −{v} % : {(ma <= -v).mean() * 100:.0f} %" for v in (1, 2, 3, 5)))
+    return L
+
+
 def longtest_extra(L):
     """Deux vérifications sur la période jamais vue (avant le choix), sans meme coins (comme 🔎 Candidats) :
     1. « effet d'annonce / sell the news » : force très forte, hausse faite d'un seul pic, prix déjà loin sous le plus haut 24 h ;
@@ -744,5 +819,6 @@ def longtest_extra(L):
                            ("re-entrée après un STOP de moins de 24 h", "stop"), ("re-entrée après un OBJECTIF de moins de 24 h", "objectif"),
                            ("nouveau signal alors que le trade précédent est encore ouvert", "ouvert")):
                 out.append(f"     {lab} : {st(x[x.prev == k])}")
+        if _gname(1.0, 0.5) in x: out += _exits_text(x, st)
         out.append("")
     return "\n".join(out)
