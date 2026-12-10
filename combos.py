@@ -495,6 +495,17 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
                     np.where(W["force après chute"] < 5, "la chute lui ferait perdre la force", "prête"))
         W["_o"] = W["note"].map({"prête": 0, "presque (force < +5)": 1}).fillna(2)
         W = W.sort_values(["_o", "chute %"]).drop(columns="_o").reset_index(drop=True)
+    if len(W) and rows:
+        # pas de doublon avec les candidats : une crypto déjà signalée n'est surveillée que si son trade est TERMINÉ
+        # (objectif ou stop) ET que le signal a plus de 4 h (dans le test, une crypto n'a qu'une entrée toutes les 4 h)
+        R_ = pd.DataFrame(rows).sort_values("allumée").drop_duplicates("crypto", keep="last").set_index("crypto")
+        gap = pd.Timedelta(minutes=p["GAP"] * p["bar"])
+        def _keep(c):
+            if c not in R_.index: return True
+            r = R_.loc[c]
+            return r["état"].startswith(("✅", "❌")) and pd.Timestamp.now(tz="UTC") - r["allumée"] >= gap
+        W = W[W.crypto.map(_keep)].reset_index(drop=True)
+        W.loc[W.crypto.isin(R_.index), "note"] = W["note"] + " · trade précédent terminé"
     if not rows:
         E_ = pd.DataFrame(); E_.attrs = dict(memes_out=gone, watch=W, btc4=b4_now); return E_
     T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
@@ -531,8 +542,8 @@ def watch_text(T, fmt=lambda v: f"{v:.6g}"):
     for _, r in W.iterrows():
         al = (f"alarme TradingView : prix sous {fmt(r['alerte RSI < 35'])} (≈ −{r['chute %']:.1f} % d'un coup → RSI M5 < 35)"
               if r["chute %"] > 0 and np.isfinite(r["alerte RSI < 35"]) else "RSI M5 déjà sous 35 : il manque volume ×3 ou BTC en baisse")
-        L.append(f"   {'👀' if r.note == 'prête' else '·'} {r.crypto} · vs BTC 24 h {r['vs BTC 24 h']:+.1f} pts · RSI M5 {r['RSI M5']:.0f} · "
-                 f"prix {fmt(r.prix)} · {al}" + ("" if r.note == "prête" else f" · {r.note}"))
+        L.append(f"   {'👀' if r.note.startswith('prête') else '·'} {r.crypto} · vs BTC 24 h {r['vs BTC 24 h']:+.1f} pts · RSI M5 {r['RSI M5']:.0f} · "
+                 f"prix {fmt(r.prix)} · {al}" + ("" if r.note == "prête" else f" · {r.note.replace('prête · ', '')}"))
     return "\n".join(L)
 
 
