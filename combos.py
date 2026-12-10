@@ -451,7 +451,8 @@ def live(top_n=100, progress=None, only=None, fresh_h=2):
         f24 = ((cl[-1] / cl[-1 - p["D1"]]) - (bc[-1] / bc[-1 - p["D1"]])) * 100; lo = last - fresh_h * p["H1"] + 1
         for r in RULES:
             m = _rule_mask(C, r)
-            if not m[last]: continue                            # doit être encore vraie à la dernière clôture
+            # PAS besoin que la règle soit encore vraie maintenant : comme dans le test, l'entrée est la bougie où elle
+            # s'allume (volume ×3 ne dure souvent qu'une bougie). La ligne reste 2 h, avec son état (objectif, stop…).
             on = np.flatnonzero(m[lo:last + 1] & ~np.r_[False, m[:-1]][lo:last + 1])
             if not len(on): continue                            # allumée avant la fenêtre : trop tard
             k = lo + on[-1]
