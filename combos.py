@@ -450,8 +450,9 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
         C, _ = features(df, btc, FL.get(s), p)
         cl = df.close.to_numpy(); last = len(df) - 1
         bc = btc.close.reindex(df.index).ffill().to_numpy() if btc is not None else np.full(len(df), np.nan)
-        f4 = ((cl[-1] / cl[-1 - p["H4"]]) - (bc[-1] / bc[-1 - p["H4"]])) * 100
-        f24 = ((cl[-1] / cl[-1 - p["D1"]]) - (bc[-1] / bc[-1 - p["D1"]])) * 100; lo = last - fresh_h * p["H1"] + 1
+        # force contre BTC À LA BOUGIE DU SIGNAL (et non maintenant : une crypto qui a rechuté depuis reste un vrai signal)
+        rel = lambda h: np.r_[np.full(h, np.nan), (cl[h:] / cl[:-h] - bc[h:] / bc[:-h]) * 100]
+        F4, F24 = rel(p["H4"]), rel(p["D1"]); lo = last - fresh_h * p["H1"] + 1
         for r in RULES:
             m = _rule_mask(C, r)
             # PAS besoin que la règle soit encore vraie maintenant : comme dans le test, l'entrée est la bougie où elle
@@ -467,7 +468,7 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
                   "⚠️ déjà parti" if price > e * (1 + x / 400) else "🟢 encore valable")
             rows.append({"état": etat, "crypto": s, "règle": " + ".join(r), "allumée": df.index[k] + pd.Timedelta(minutes=p["bar"]),
                          "entrée": e, "objectif": e * (1 + x / 100), "stop": e * (1 - x / 200), "objectif %": x,
-                         "prix": price, "écart %": (price / e - 1) * 100, "vs BTC 4 h": f4, "vs BTC 24 h": f24})
+                         "prix": price, "écart %": (price / e - 1) * 100, "vs BTC 4 h": F4[k], "vs BTC 24 h": F24[k]})
     say(1.0, "Terminé")
     if not rows: return pd.DataFrame()
     T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
@@ -476,9 +477,9 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
     T = T.drop_duplicates("crypto")
     # signal de marché : beaucoup de cryptos allumées à la même bougie = c'est BTC qui a bougé, pas elles
     T["marché"] = T.groupby("allumée").crypto.transform("count") >= MARKET_N
-    strong = (T["vs BTC 4 h"] >= 2) | (T["vs BTC 24 h"] >= 5)
-    n_all, drop = len(T), int((T.marché & ~strong).sum())
-    T = T[~T.marché | strong].copy()
+    # les 2 règles exigent déjà « plus fort que BTC 24 h » à la bougie du signal : rien à écarter, on signale seulement
+    # quand beaucoup de cryptos s'allument ensemble (même pari sur BTC)
+    n_all, drop = len(T), 0
     age = pd.Timestamp.now(tz="UTC") - T["allumée"]
     T["à prendre"] = T["état"].str.startswith("🟢") & (age <= pd.Timedelta(hours=TAKE_H))
     T.loc[~T["à prendre"] & T["état"].str.startswith("🟢"), "état"] = "⏳ en cours (ni objectif ni stop)"
