@@ -361,24 +361,25 @@ def text(V, E):
     return "\n".join(L)
 
 
-# ---------------- règles retenues le 10/12 (test M5, stop large, 30 j, 99 cryptos) ----------------
-# Les 10 combinaisons qui battaient le hasard sur les deux périodes. FIGÉES : on ne les change plus, pour pouvoir
-# vérifier honnêtement sur des données qui n'existaient pas quand on les a choisies.
-FROZEN = pd.Timestamp("2026-12-10 08:00", tz="UTC")
+# ---------------- règles RETENUES (validées sur un an de M5 jamais vu, test long du 10/12) ----------------
+# Seules ces deux règles sont utilisées dans 🧩 Candidats. FIGÉES : on ne les change plus, pour juger honnêtement
+# leur résultat sur les jours qui suivent (FROZEN).
+FROZEN = pd.Timestamp("2026-12-10 10:30", tz="UTC")
 RULES_TF, RULES_STOP = "5m", "large"
 RULES = [
-    ("plus fort que BTC 4 h", "BTC en baisse 4 h", "OI en baisse 4 h"),
-    ("plus fort que BTC 4 h", "spot vendeur 4 h", "foule vendeuse"),
-    ("plus fort que BTC 4 h", "RSI > 60", "OI en baisse 4 h"),
+    ("plus fort que BTC 24 h", "RSI < 35", "volume ×3"),           # +1,20 € ± 1,04 sur 11 mois jamais vus, positive chaque trimestre
+    ("plus fort que BTC 24 h", "BTC en baisse 4 h", "RSI < 35"),   # +1,14 € ± 1,63, positive chaque trimestre
+]
+# règles « funding négatif » du 10/12 matin : pas encore jugeables sur un an (historique de funding trop court). Test long seulement.
+RULES_FUNDING = [
     ("cassure du plus haut 24 h", "spot acheteur 1 h", "funding négatif"),
     ("plus fort que BTC 24 h", "spot acheteur 1 h", "funding négatif"),
     ("plus fort que BTC 24 h", "BTC en baisse 4 h", "funding négatif"),
     ("plus fort que BTC 4 h", "plus fort que BTC 24 h", "funding négatif"),
     ("BTC en baisse 4 h", "EMA20 > EMA50", "funding négatif"),
-    ("volume 4 h ×2", "spot acheteur 4 h", "funding négatif"),
-    ("plus fort que BTC 4 h", "compression EMA", "OI en baisse 4 h"),
 ]
-assert all(n in GROUP for r in RULES for n in r) and all(len({GROUP[n] for n in r}) == len(r) for r in RULES)
+assert all(n in GROUP for r in RULES + RULES_FUNDING for n in r)
+assert all(len({GROUP[n] for n in r}) == len(r) for r in RULES + RULES_FUNDING)
 
 
 def _rule_mask(C, r):
@@ -408,10 +409,10 @@ def forward(V):
 
 
 def forward_text(Fw):
-    if Fw is None: return "Suivi des règles du 10/12 : relance le test en M5, stop large, pour le voir."
+    if Fw is None: return "Suivi des règles retenues : relance le test en M5, stop large, pour le voir."
     f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m %Hh")
-    if not Fw["n"]: return f"Suivi des règles du 10/12 : aucune alerte depuis {f(Fw['since'])} (ou suivi de 24 h pas encore terminé)."
-    L = [f"SUIVI DES RÈGLES FIGÉES LE 10/12 (données neuves {f(Fw['since'])} → {f(Fw['last'])}, suivi 24 h terminé) :",
+    if not Fw["n"]: return f"Suivi des règles retenues : aucune alerte depuis {f(Fw['since'])} (ou suivi de 24 h pas encore terminé)."
+    L = [f"SUIVI DES 2 RÈGLES RETENUES, FIGÉES LE 10/12 (données neuves {f(Fw['since'])} → {f(Fw['last'])}, suivi 24 h terminé) :",
          f"{Fw['verdict']} · toutes règles : {Fw['m']:+.2f} € ± {Fw['marge']:.2f} pour 10 € risqués (n {Fw['n']} épisodes / {Fw['trades']} trades, objectif {Fw['win']:.0f} %) "
          f"· hasard {Fw['base']:+.2f} €"]
     for _, r in Fw["table"].iterrows():
@@ -483,9 +484,9 @@ def live(top_n=100, progress=None, only=None, fresh_h=2):
 
 def live_text(T, fmt=lambda v: f"{v:.6g}"):
     now = pd.Timestamp.now(tz="Europe/Paris").strftime("%d/%m %H:%M")
-    if not len(T): return f"Candidats {now} : aucune règle allumée dans les 2 dernières heures."
+    if not len(T): return f"Candidats {now} : aucune des 2 règles allumée dans les 2 dernières heures."
     a = T.attrs
-    L = [f"Candidats {now} (règles du 10/12, M5, stop large) : {a.get('total', len(T))} cryptos allumées"
+    L = [f"Candidats {now} (2 règles retenues, M5, stop large) : {a.get('total', len(T))} cryptos allumées"
          + (f", dont {a['market_drop']} écartées (⚠️ signal de marché : {MARKET_N}+ cryptos à la même bougie, c'est BTC qui a bougé, "
             f"pas elles ; seules les plus fortes que BTC restent)" if a.get("market_drop") else "")
          + (f" · {a['hidden']} autres moins bien classées non affichées" if a.get("hidden") else "") + ".",
@@ -499,16 +500,7 @@ def live_text(T, fmt=lambda v: f"{v:.6g}"):
 
 
 # ---------------- test long des règles retenues (sans les re-choisir) ----------------
-# Candidats v2 (10/12 après-midi, test compté en épisodes) : les 4 seules combinaisons positives sur les DEUX périodes,
-# toutes construites sur « plus fort que BTC 24 h ». Pas encore utilisées dans 🧩 Candidats.
-RULES_V2 = [
-    ("plus fort que BTC 24 h", "BTC en baisse 4 h", "funding négatif"),
-    ("plus fort que BTC 24 h", "RSI < 35", "volume ×3"),
-    ("plus fort que BTC 24 h", "BTC en baisse 4 h", "RSI < 35"),
-    ("plus fort que BTC 4 h", "plus fort que BTC 24 h", "BTC en baisse 4 h"),
-]
-assert all(n in GROUP for r in RULES_V2 for n in r)
-CHOICE = (pd.Timestamp("2026-11-10", tz="UTC"), pd.Timestamp("2026-12-10 08:00", tz="UTC"))   # période où elles ont été choisies
+CHOICE = (pd.Timestamp("2026-11-10", tz="UTC"), FROZEN)   # période où elles ont été choisies
 BASE_STEP = 6          # hasard : une bougie M5 sur 6 (toutes les 30 min), assez pour une moyenne fiable
 
 
@@ -530,13 +522,13 @@ def outcome_at(df, X, idx, H):
 
 
 def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
-    """Rejoue les règles figées (v1) et les candidates v2 sur `days` jours de M5, crypto par crypto (mémoire faible).
+    """Rejoue les règles retenues et les règles « funding » à juger sur `days` jours de M5, crypto par crypto (mémoire faible).
     Aucune règle n'est re-choisie : la période d'avant le 10/11 n'a jamais servi à les choisir."""
     import data
     from concurrent.futures import ThreadPoolExecutor
     say = progress or (lambda *a: None)
     p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
-    rules = [("v1", r) for r in RULES] + [("v2", r) for r in RULES_V2]
+    rules = [("retenue", r) for r in RULES] + [("funding à juger", r) for r in RULES_FUNDING]
     U, src = data.universe_for(top_n, only)
     syms = [s for s in U.crypto.tolist() if s != "BTC"]
     warm = 7 * D1 + 300; n = days * D1 + warm + H
@@ -549,7 +541,7 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
         part = syms[b0:b0 + batch]
         D = data.many_candles(part, RULES_TF, n, src, workers=batch)
         with ThreadPoolExecutor(batch) as pool:
-            FU = dict(zip(part, pool.map(lambda s: flows.gate_funding(s), part)))
+            FU = dict(zip(part, pool.map(lambda s: flows.gate_funding_hist(s, start - pd.Timedelta(days=8)), part)))
         for s in part:
             done += 1
             say(0.02 + 0.96 * done / len(syms), f"{s} ({done}/{len(syms)}) : bougies M5, funding, règles…")

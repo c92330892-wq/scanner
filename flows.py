@@ -42,6 +42,26 @@ def gate_funding(sym):
     return s[~s.index.duplicated()].sort_index()
 
 
+def gate_funding_hist(sym, start, pages=15):
+    """Funding Gate depuis `start` : on remonte le temps par paquets de 1000 (paramètre `to`). Si l'API ignore `to`
+    (aucun point plus ancien), on s'arrête : on garde alors ce qu'on a, sans erreur."""
+    out, to = [], None
+    for _ in range(pages):
+        prm = dict(contract=f"{sym}_{QUOTE}", limit=1000)
+        if to is not None: prm["to"] = to
+        j, _st = get_json(GATE + "/funding_rate", prm, 15)
+        if not isinstance(j, list) or not j: break
+        ts = [int(x["t"]) for x in j]
+        old = min(ts)
+        if out and old >= min(int(x["t"]) for x in out): break          # rien de plus ancien : l'API ignore `to`
+        out += j
+        if old <= start.timestamp(): break
+        to = old - 1
+    if not out: return None
+    s = pd.Series([float(x["r"]) * 100 for x in out], index=pd.to_datetime([int(x["t"]) for x in out], unit="s", utc=True))
+    return s[~s.index.duplicated()].sort_index()
+
+
 def upbit_markets():
     j, _st = get_json(UPBIT + "/market/all", dict(isDetails="false"), 15)
     return {x["market"].split("-", 1)[1] for x in j if str(x.get("market", "")).startswith("KRW-")} if isinstance(j, list) else set()

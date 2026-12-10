@@ -105,7 +105,7 @@ def standouts(M):
             z = (v - med) / mad
             if z >= Z_MIN and v - med >= gap:
                 out.append(dict(crypto=M.at[i, "crypto"], durée=k, hausse=v, médiane=med, z=z,
-                                rang=int(M.at[i, "rang"]), cap=M.at[i, "market cap $"]))
+                                rang=int(M.at[i, "rang"]), cap=M.at[i, "market cap $"] if "market cap $" in M else np.nan))
     if not out: return pd.DataFrame()
     D = pd.DataFrame(out).sort_values("z", ascending=False)
     # une ligne par crypto : la durée où elle sort le plus du lot, et les autres durées en plus
