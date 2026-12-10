@@ -67,10 +67,10 @@ def upbit_hours(market, start):
     return s[~s.index.duplicated()].sort_index()
 
 
-def fetch_all(syms, start, progress=None):
-    """{crypto: {'gate', 'fund', 'up'}} + {'_usdt': KRW-USDT} pour la période depuis `start`."""
+def fetch_all(syms, start, progress=None, korea=True):
+    """{crypto: {'gate', 'fund', 'up'}} + {'_usdt': KRW-USDT} pour la période depuis `start` (korea=False : sans Upbit)."""
     say = progress or (lambda *a: None)
-    kr = upbit_markets()
+    kr = upbit_markets() if korea else set()
     out = {s: {} for s in syms}
     jobs = [(s, "gate") for s in syms] + [(s, "fund") for s in syms] + [(s, "up") for s in syms if s in kr]
     def run(job):

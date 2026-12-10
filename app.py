@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, precurseurs
+import data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, precurseurs, combos
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, precurseurs, an):
+for _m in (data, setups, lecture, positions, news, scanner, verify, monsetup, zones, flows, features, perf, precurseurs, combos, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -555,6 +555,35 @@ with tab4:
                     ex_chart(r, F_["tf"], key=f"ex_{r['crypto']}_{r['date']:%m%d%H%M}")
         elif F_:
             st.markdown("Aucun signal sur l'historique.")
+    with st.container(border=True):
+        st.markdown("**🧩 Combinaisons de conditions**")
+        st.caption("Teste toutes les combinaisons cohérentes (1, 2 ou 3 conditions) : force contre BTC, tendance, cassure, RSI, volume, "
+                   "achats spot, funding, foule long/short, positions ouvertes, compression, double signal. Pour chaque entrée : "
+                   "objectif +X % ou stop −X/2 % en 12 h (X adapté à chaque crypto), frais compris, en € pour 10 € risqués. "
+                   "Les meilleures sont choisies sur les 60 % les plus anciens de l'historique puis vérifiées sur les 40 % récents, "
+                   "jamais vus pendant le choix. Comparé à « entrer au hasard ». M15, quelques minutes.")
+        cb1, cb2 = st.columns(2)
+        cb_days = cb1.radio("Historique", [30, 60], index=1, horizontal=True, key="cb_days", format_func=lambda d: f"{d} jours")
+        cb_k = cb2.radio("Conditions max", [2, 3], index=1, horizontal=True, key="cb_k")
+        if st.button("🧩 Tester toutes les combinaisons", key="cb_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                V_ = combos.collect(v_n, cb_days, lambda f, t: bar.progress(min(f, 1.0), t), only=v_only)
+                bar.progress(1.0, "Test des combinaisons…")
+                st.session_state.res_cb = (V_, combos.evaluate(V_, max_k=cb_k))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        CB_ = st.session_state.get("res_cb")
+        if CB_:
+            V_, E_ = CB_
+            if len(E_["table"]):
+                T_ = E_["table"]
+                st.dataframe(pd.DataFrame({"verdict": T_["verdict"], "combinaison": T_["combinaison"],
+                                           "€ récent": [f"{a_:+.2f} ± {b_:.2f}" for a_, b_ in zip(T_["€ vérif"], T_["marge ±€"])],
+                                           "hasard": T_["hasard vérif €"].map("{:+.2f}".format), "cas": T_["n vérif"],
+                                           "objectif %": T_["objectif atteint %"].round(0)}), hide_index=True, width="stretch")
+            st.code(combos.text(*CB_), language=None)
     with st.container(border=True):
         st.markdown("**🧭 Zones H1/H4 + déclencheur**")
         st.caption("Rejoue les pumps suivis d'un retour sur le 0,5 – 0,618 (zones H1 et H4), avec deux entrées : ordre limite au 0,618 "
