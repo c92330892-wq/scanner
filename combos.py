@@ -21,7 +21,7 @@ import pandas as pd
 
 import flows
 import setups
-from monsetup import FEE, detect_cross, detect_double
+from monsetup import FEE, detect_cross, detect_double, double_exit, double_line
 
 TRAIN = 0.6
 # stop « serré » : X ≥ 1 % (stop ≥ 0,5 %), suivi 12 h · « large » : X ≥ 4 % (stop ≥ 2 %, les frais pèsent 4 × moins), suivi 24 h
@@ -534,6 +534,45 @@ def outcome_at(df, X, idx, H):
     return idx, R, W
 
 
+CONF_WAIT = 24          # entrée « confirmée » : 1re clôture au-dessus de l'EMA20 dans les 2 h qui suivent le signal
+
+
+def _extras(df, X, k, H, bc, p):
+    """Pour chaque entrée k : indices « annonce / sell the news », position vs EMA, et résultats d'autres sorties/entrées
+    (ta méthode EMA). Tout est calculé avec les bougies jusqu'à k (entrée) ; les sorties regardent après k, comme le test."""
+    hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
+    e20, e50 = df.EMA20.to_numpy(), df.EMA50.to_numpy()
+    d20, d50, dlow = double_line(df)
+    D1, H1 = p["D1"], p["H1"]
+    out = {c: np.full(len(k), np.nan) for c in ("f24", "spike", "dd24", "up", "under20", "R_ema", "R_mix", "R_conf")}
+    for i, j in enumerate(k):
+        if j < D1 + 1: continue
+        stop_pct = X[j] / 200; e = cl[j]; stop = e * (1 - stop_pct); tgt = e * (1 + X[j] / 100)
+        c24 = cl[j] / cl[j - D1] - 1
+        out["f24"][i] = (c24 - (bc[j] / bc[j - D1] - 1)) * 100
+        h1 = cl[j - D1 + H1:j + 1] / cl[j - D1:j + 1 - H1] - 1                    # variations sur 1 h des 24 dernières heures
+        out["spike"][i] = h1.max() / c24 if c24 > 0 else np.nan                  # part de la hausse 24 h faite en une seule heure
+        out["dd24"][i] = (hi[j - D1:j + 1].max() / e - 1) * 100                  # chute depuis le plus haut 24 h
+        out["up"][i] = float(e20[j] > e50[j]); out["under20"][i] = float(e < e20[j])
+        # ta sortie EMA (EMA20 < EMA50 et clôture sous les deux), stop de sécurité identique, 24 h max
+        r = double_exit(lo, cl, d20, d50, dlow, j, e, stop, H)
+        if r: out["R_ema"][i] = r[0]
+        # objectif conservé, mais sortie EMA si elle arrive avant
+        end = min(len(cl) - 1, j + H); rr = None
+        for q in range(j + 1, end + 1):
+            if lo[q] <= stop: rr = -1 - FEE / stop_pct; break
+            if hi[q] >= tgt: rr = 2 - FEE / stop_pct; break
+            if d20[q] < d50[q] and cl[q] < dlow[q]: rr = (cl[q] / e - 1) / stop_pct - FEE / stop_pct; break
+        out["R_mix"][i] = rr if rr is not None else (cl[end] / e - 1) / stop_pct - FEE / stop_pct
+        # entrée confirmée : attendre une clôture au-dessus de l'EMA20 (≤ 2 h), puis même objectif / stop depuis ce prix
+        w = np.flatnonzero(cl[j + 1:j + 1 + CONF_WAIT] > e20[j + 1:j + 1 + CONF_WAIT])
+        if len(w):
+            jc = j + 1 + w[0]
+            kk, Rc, _ = outcome_at(df, X, [jc], H)
+            if len(kk): out["R_conf"][i] = Rc[0]
+    return out
+
+
 def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
     """Rejoue les règles retenues et les règles « funding » à juger sur `days` jours de M5, crypto par crypto (mémoire faible).
     Aucune règle n'est re-choisie : la période d'avant le 10/11 n'a jamais servi à les choisir."""
@@ -574,7 +613,8 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                     if GROUP[c] in DATA: av &= have[DATA[GROUP[c]]]
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
                 k, R, W = outcome_at(df, X, e, H)
-                E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W}))
+                bc = btc.close.reindex(df.index).ffill().to_numpy()
+                E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, **_extras(df, X, k, H, bc, p)}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
             B.append(pd.DataFrame({"t": df.index[k], "R": R, "fund": have["fund"][k], "spot": have["spot"][k], "coin": s}))
         del D
@@ -654,3 +694,52 @@ def longtest_text(L, T):
                 L_.append(f"   {nom} : {r[f'€ {lab}']:+.2f} € ± {r[f'marge {lab}']:.2f} (n {r[f'n {lab}']:.0f} épisodes / "
                           f"{r[f'trades {lab}']:.0f} trades) · hasard {r[f'hasard {lab}']:+.2f} € · {r[f'verdict {lab}']}")
     return "\n".join(L_)
+
+
+def longtest_extra(L):
+    """Deux vérifications sur la période jamais vue (avant le choix), sans meme coins (comme 🔎 Candidats) :
+    1. « effet d'annonce / sell the news » : force très forte, hausse faite d'un seul pic, prix déjà loin sous le plus haut 24 h ;
+    2. ta méthode EMA : position vs EMA à l'entrée, entrée confirmée (clôture au-dessus de l'EMA20), sortie EMA."""
+    E, B = L["E"], L["B"]
+    if not len(E) or "f24" not in E: return "Pas de détail (relance le test long)."
+    E = E[(_period(E.t) == "avant") & ~E.meme].assign(ep=lambda d: d.t.dt.floor(EP))
+    base = B[(_period(B.t) == "avant") & ~B.meme].R.to_numpy()
+    hz = base.mean() * 10 if len(base) else np.nan
+
+    def st(x, col="R"):
+        y = x.dropna(subset=[col])
+        if not len(y): return "aucun cas"
+        n, m, b, se, v = _stats(y.groupby("ep")[col].mean().to_numpy(), base)
+        tail = f"objectif {(y.W == 1).mean() * 100:.0f} %" if col == "R" else f"trades gagnants {(y[col] > 0).mean() * 100:.0f} %"
+        return f"{m * 10:+.2f} € ± {2 * se * 10:.2f} (n {n} épisodes / {len(y)} trades, {tail})"
+
+    f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m/%y")
+    out = [f"DÉTAIL · période jamais vue ({f(L['start'])} → {f(CHOICE[0])}) · sans meme coins · hasard {hz:+.2f} € pour 10 € risqués",
+           "Attention : on découpe en beaucoup de groupes ; un écart ne compte que s'il dépasse nettement les marges (±).", ""]
+    for ri, (v, r) in enumerate(L["rules"]):
+        x = E[E["règle"] == ri]
+        if not len(x): continue
+        out.append(f"■ {' + '.join(r)} · tous : {st(x)}")
+        out.append("  1) Effet d'annonce / sell the news ?")
+        for lab, m in (("force vs BTC 24 h +5 à +10 pts", x.f24 < 10), ("force +10 à +20 pts", (x.f24 >= 10) & (x.f24 < 20)),
+                       ("force ≥ +20 pts (grosse nouvelle probable)", x.f24 >= 20)):
+            out.append(f"     {lab} : {st(x[m])}")
+        for lab, m in (("montée régulière", x.spike < 0.5), ("hausse faite d'UN pic d'1 h (≥ la moitié)", x.spike >= 0.5)):
+            out.append(f"     {lab} : {st(x[m])}")
+        for lab, m in (("prix < 5 % sous le plus haut 24 h", x.dd24 < 5), ("5 à 10 % sous", (x.dd24 >= 5) & (x.dd24 < 10)),
+                       ("≥ 10 % sous (sell the news en cours)", x.dd24 >= 10)):
+            out.append(f"     {lab} : {st(x[m])}")
+        out.append("  2) Ta méthode EMA (M5)")
+        for lab, m in (("à l'entrée EMA20 > EMA50 (creux dans une tendance)", x.up == 1), ("EMA20 < EMA50", x.up == 0)):
+            out.append(f"     {lab} : {st(x[m])}")
+        out.append(f"     sortie actuelle (objectif +X % / stop −X/2) : {st(x)}")
+        out.append(f"     ta sortie EMA (EMA20 < EMA50 et clôture sous les deux), même stop : {st(x, 'R_ema')}")
+        out.append(f"     objectif + sortie EMA si elle vient avant : {st(x, 'R_mix')}")
+        # comparaison honnête PAR SIGNAL : on ne sait pas à l'avance lesquels seront confirmés ; sans confirmation = pas de trade (0 €)
+        xc = x.assign(R_c0=x.R_conf.fillna(0.0))
+        out.append(f"     entrée confirmée (attendre une clôture au-dessus de l'EMA20, ≤ 2 h ; sinon pas de trade) : "
+                   f"{int(x.R_conf.notna().sum())}/{len(x)} signaux confirmés")
+        out.append(f"        par signal, entrée confirmée (0 € si pas de confirmation) : {st(xc, 'R_c0')}")
+        out.append(f"        par signal, entrée au signal (actuelle) : {st(x)}")
+        out.append("")
+    return "\n".join(out)

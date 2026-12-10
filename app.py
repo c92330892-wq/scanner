@@ -265,6 +265,8 @@ with tab4:
                                            "hasard": T_["hasard avant €"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "–"),
                                            "épisodes": T_["épisodes avant"]}), hide_index=True, width="stretch")
             st.code(combos.longtest_text(L_, T_), language=None)
+            st.markdown("**🔎 Détail : effet d'annonce et ta méthode EMA**")
+            st.code(combos.longtest_extra(L_), language=None)
 
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
