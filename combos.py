@@ -420,7 +420,7 @@ def forward_text(Fw):
     return "\n".join(L)
 
 
-MARKET_N, TOP_LIVE = 5, 5
+MARKET_N, TOP_LIVE = 5, 30           # « à prendre » : on montre TOUT (en cacher prêtait à confusion)
 TAKE_H, FOLLOW_H, FOLLOW_MAX = 2, 24, 20     # « à prendre » : signal de moins de 2 h ; suivi : tous les signaux des 24 h
 
 
@@ -483,7 +483,7 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H):
     age = pd.Timestamp.now(tz="UTC") - T["allumée"]
     T["à prendre"] = T["état"].str.startswith("🟢") & (age <= pd.Timedelta(hours=TAKE_H))
     T.loc[~T["à prendre"] & T["état"].str.startswith("🟢"), "état"] = "⏳ en cours (ni objectif ni stop)"
-    take = T[T["à prendre"]].sort_values(["règles", "vs BTC 24 h"], ascending=False)
+    take = T[T["à prendre"]].sort_values("allumée", ascending=False)        # le plus récent d'abord : le plus proche de l'entrée testée
     follow = T[~T["à prendre"]].sort_values("allumée", ascending=False)
     out = pd.concat([take.head(TOP_LIVE), follow.head(FOLLOW_MAX)]).reset_index(drop=True)
     out.attrs = dict(total=n_all, market_drop=drop, hidden=max(0, len(take) - TOP_LIVE) + max(0, len(follow) - FOLLOW_MAX),
