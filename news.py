@@ -1,5 +1,6 @@
 """Actualités (Google News, sans clé) : ton, unlocks, listings."""
 import html
+import re
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
@@ -12,13 +13,19 @@ from data import SESSION, get_json
 POS = {"surge": 2, "soar": 2, "rally": 2, "jump": 1, "gain": 1, "rise": 1, "bull": 1, "breakout": 2, "partnership": 2,
        "launch": 1, "upgrade": 1, "integrat": 1, "listing": 2, "lists": 2, "adopt": 1, "record": 1, "approv": 1,
        "buyback": 2, "etf": 1, "hausse": 1, "envol": 2, "bondit": 2, "grimpe": 1, "partenariat": 2, "rachat": 1}
-NEG = {"unlock": -2, "hack": -3, "exploit": -3, "drop": -1, "fall": -1, "plunge": -2, "crash": -2, "slump": -2, "bear": -1,
+NEG = {"hack": -3, "exploit": -3, "drop": -1, "fall": -1, "plunge": -2, "crash": -2, "slump": -2, "bear": -1,
        "lawsuit": -2, "delist": -3, "outage": -2, "sell-off": -2, "selloff": -2, "dump": -2, "decline": -1, "tumble": -2,
-       "baisse": -1, "chute": -2, "plonge": -2, "piratage": -3, "déblocage": -2, "panne": -2, "sec sues": -2}
+       "baisse": -1, "chute": -2, "plonge": -2, "piratage": -3, "panne": -2, "sec sues": -2}
+
+
+# déblocage de tokens : « unlock(s) », ou « unlocking / unlocked » suivi d'un montant ou de tokens
+# (« Unlocking Multichain » = ouvrir au multichaîne, pas un déblocage)
+UNLOCK = r"\bunlocks?\b|\bunlock(?:ing|ed)\b.{0,25}(?:token|\$|\d)|déblocage"
 
 
 def tone(t):
-    t = t.lower(); return max(-3, min(3, sum(w for k, w in {**POS, **NEG}.items() if k in t)))
+    t = t.lower()
+    return max(-3, min(3, sum(w for k, w in {**POS, **NEG}.items() if k in t) - 2 * bool(re.search(UNLOCK, t))))
 
 
 # tickers qui sont aussi des mots courants : nom du projet imposé (la recherche par ticker ramène autre chose)
@@ -76,7 +83,7 @@ def news(sym, name=None, days=7):
     summary = {"score": float((w * df.ton).sum() / w.sum() / 3) if w.sum() > 0 else 0.0,
                "n": len(df)}
     # titre de l'article le plus récent pour chaque alerte, pour juger soi-même s'il concerne bien la crypto
-    for key, m in (("unlock", low.str.contains("unlock|déblocage")),
+    for key, m in (("unlock", low.str.contains(UNLOCK)),
                    ("listing", low.str.contains(r"\blist(?:s|ing|ed)\b|cotation|coinbase adds") & ~low.str.contains("delist")),
                    ("hack", low.str.contains(r"\bhack|exploit|piratage") & (age <= 72))):
         summary[key] = df.titre[m].iloc[0] if m.any() else False

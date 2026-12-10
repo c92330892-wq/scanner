@@ -500,12 +500,6 @@ with tab4:
                         st.success(f"Le scanner {TFN[R['tf']]} (setup {R['setup']}) ne regardera que ces {len(L)} cryptos."
                                    + (f" Dans le scanner, mets aussi « Filtre tendance du token » sur **{fsel}**." if fsel not in ("aucun", "BTC haussier") else "")
                                    + (" N'entre que si BTC est au-dessus de sa moyenne 50 jours." if fsel == "BTC haussier" else ""))
-                if st.button("📌 Figer cette liste (pour la suivre sur les jours à venir)", key="sel_freeze", width="stretch"):
-                    st.session_state.frozen = monsetup.freeze_code(R["setup"], R["tf"], [x["crypto"] for x in L])
-                if st.session_state.get("frozen"):
-                    st.markdown("**Liste figée.** Garde ce texte (copie-le dans tes notes) : l'appli peut l'oublier si elle redémarre. "
-                                "Pour la suivre, colle-le plus bas dans **📌 Suivi d'une liste figée**.")
-                    st.code(st.session_state.frozen, language=None)
             else:
                 st.markdown("Aucune crypto ne remplit les conditions.")
             st.markdown("**📋 En texte** (icône de copie en haut à droite) :")
@@ -583,29 +577,6 @@ with tab4:
                 st.dataframe(T_[["zone", "entrée", "groupe", "cas", "0,382 avant stop %", "hasard %", "R 2 temps", "R 0,382", "R 0,236"]]
                              .rename(columns={"0,382 avant stop %": "0,382 %"}), hide_index=True, width="stretch")
                 st.code(zones.text(Z_), language=None)
-    with st.container(border=True):
-        st.markdown("**📌 Suivi d'une liste figée**")
-        st.caption("Mesure ce qu'a donné une liste figée, uniquement sur les signaux apparus APRÈS la date où tu l'as figée, "
-                   "comparé aux autres cryptos du top. Seuls les trades terminés (48 h de suivi) comptent. Même setup, même sortie, frais compris.")
-        code = st.text_area("Texte de la liste figée (commence par FIGÉE|)", value=st.session_state.get("frozen") or monsetup.last_frozen(),
-                            key="fz_code", height=90)
-        if st.button("📌 Mesurer depuis la date", key="fz_go", width="stretch"):
-            bar = st.progress(0.0, "Démarrage…")
-            try:
-                st.session_state.res_fz = monsetup.follow_list(code, v_n, lambda f, t: bar.progress(min(f, 1.0), t))
-            except Exception as e:
-                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
-            bar.empty()
-        Rf = st.session_state.get("res_fz")
-        if Rf and Rf.get("erreur"): st.error(Rf["erreur"])
-        elif Rf:
-            a, b = Rf["liste"], Rf["autres"]
-            st.markdown(Rf["verdict"])
-            kv([("Liste figée", f"{a['R']:+.2f} R" if a["cas"] else "–", f"{a['cas']} trades · {a['gagnants']:.0f} % gagnants" if a["cas"] else "pas encore de trade"),
-                ("Les autres", f"{b['R']:+.2f} R" if b["cas"] else "–", f"{b['cas']} trades" if b["cas"] else ""),
-                ("Depuis", f"{Rf['jours']:.1f} j", f"{TFN[Rf['tf']]} · en cours : {Rf['en_cours']['liste']}")])
-            if len(Rf["par_crypto"]): st.dataframe(Rf["par_crypto"], width="stretch")
-            st.code(monsetup.follow_text(Rf), language=None)
     if st.button("🧪 Lancer la vérification", type="primary", key="v_go", width="stretch"):
         bar = st.progress(0.0, "Démarrage…")
         try:
