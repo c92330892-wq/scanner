@@ -154,7 +154,7 @@ with tab1:
                            "(estimation : une chute en plusieurs bougies peut suffire plus tôt). Quand l'alarme sonne : relance 🧩 Chercher "
                            "les candidats et n'entre que si la crypto passe en 🟢 à prendre.")
                 st.dataframe(pd.DataFrame({"": np.where(W_.note.str.startswith("prête"), "👀", "·"), "crypto": W_.crypto,
-                                           "vs BTC 24 h": W_["vs BTC 24 h"].map("{:+.1f}".format), "RSI M5": W_["RSI M5"].round(0),
+                                           "vs BTC 24 h": W_["vs BTC 24 h"].map(lambda v: f"{np.floor(v * 10) / 10:+.1f}"), "RSI M5": W_["RSI M5"].round(0),
                                            "prix": W_.prix.map(fp),
                                            "alarme sous": [fp(v) if np.isfinite(v) and c_ > 0 else "RSI déjà < 35"
                                                            for v, c_ in zip(W_["alerte RSI < 35"], W_["chute %"])],

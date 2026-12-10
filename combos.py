@@ -465,7 +465,7 @@ def watch_text(T, fmt=lambda v: f"{v:.6g}"):
     for _, r in W.iterrows():
         al = (f"alarme TradingView : prix sous {fmt(r['alerte RSI < 35'])} (≈ −{r['chute %']:.1f} % d'un coup → RSI M5 < 35)"
               if r["chute %"] > 0 and np.isfinite(r["alerte RSI < 35"]) else "RSI M5 déjà sous 35 : il manque volume ×3 ou BTC en baisse")
-        L.append(f"   {'👀' if r.note.startswith('prête') else '·'} {r.crypto} · vs BTC 24 h {r['vs BTC 24 h']:+.1f} pts · RSI M5 {r['RSI M5']:.0f} · "
+        L.append(f"   {'👀' if r.note.startswith('prête') else '·'} {r.crypto} · vs BTC 24 h {np.floor(r['vs BTC 24 h'] * 10) / 10:+.1f} pts · RSI M5 {r['RSI M5']:.0f} · "
                  f"prix {fmt(r.prix)} · {al}" + ("" if r.note == "prête" else f" · {r.note.replace('prête · ', '')}"))
     return "\n".join(L)
 
