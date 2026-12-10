@@ -146,6 +146,20 @@ with tab1:
                                "que BTC a bougé). Seules celles plus fortes que BTC restent. Elles forment un seul pari sur BTC : "
                                "n'en prends qu'une ou deux.")
             st.code(combos.live_text(CL_, fp), language=None)
+            W_ = CL_.attrs.get("watch")
+            if W_ is not None and len(W_):
+                st.markdown("**👀 À surveiller : mets une alarme TradingView au prix indiqué**")
+                st.caption("Déjà plus fortes que BTC sur 24 h (la base des 2 règles). Il manque le déclencheur : une chute qui pousse le RSI M5 "
+                           "sous 35, avec volume ×3 ou BTC en baisse. Le prix d'alarme = chute d'un coup qui ferait passer le RSI sous 35 "
+                           "(estimation : une chute en plusieurs bougies peut suffire plus tôt). Quand l'alarme sonne : relance 🧩 Chercher "
+                           "les candidats et n'entre que si la crypto passe en 🟢 à prendre.")
+                st.dataframe(pd.DataFrame({"": np.where(W_.note == "prête", "👀", "·"), "crypto": W_.crypto,
+                                           "vs BTC 24 h": W_["vs BTC 24 h"].map("{:+.1f}".format), "RSI M5": W_["RSI M5"].round(0),
+                                           "prix": W_.prix.map(fp),
+                                           "alarme sous": [fp(v) if np.isfinite(v) and c_ > 0 else "RSI déjà < 35"
+                                                           for v, c_ in zip(W_["alerte RSI < 35"], W_["chute %"])],
+                                           "chute": W_["chute %"].map(lambda v: f"−{v:.1f} %" if v > 0 else "–"),
+                                           "note": W_.note}), hide_index=True, width="stretch")
 
 # ======================= ANALYSE =======================
 with tab2:

@@ -419,6 +419,18 @@ MARKET_N = 5                         # « à prendre » : on montre TOUT (en cac
 TAKE_H, FOLLOW_H, FOLLOW_MAX = 2, 24, 20     # « à prendre » : signal de moins de 2 h ; suivi : tous les signaux des 24 h
 
 
+WATCH_MIN = 3        # « à surveiller » : déjà au moins +3 points plus forte que BTC sur 24 h (la règle demande +5)
+
+
+def rsi_drop(close, n=14, level=35):
+    """Baisse de prix (en prix) qu'il faudrait sur UNE bougie pour que le RSI (Wilder, comme TradingView) passe sous `level`.
+    RSI' < L  <=>  dn' > up' * (100 - L) / L, avec up' = up (n-1)/n et dn' = (dn (n-1) + d) / n."""
+    d = close.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False, min_periods=n).mean().iat[-1]
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False, min_periods=n).mean().iat[-1]
+    return max(0.0, (n - 1) * (up * (100 - level) / level - dn))
+
+
 def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
     """Cryptos où une règle retenue s'est allumée dans les `fresh_h` dernières heures (bougies M5 clôturées).
     « à prendre » : signal de moins de TAKE_H heures, prix encore proche de l'entrée ; les autres sont suivis
@@ -437,7 +449,8 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
     FL = flows.fetch_all([s for s in syms if s in D], pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=30), korea=False,
                          progress=lambda i, k: say(0.55 + 0.4 * i / k, f"Futures Gate {i}/{k}"))
     btc = D["BTC"][0] if "BTC" in D else None
-    rows = []
+    rows, watch = [], []
+    b4_now = (btc.close.iat[-1] / btc.close.iat[-1 - p["H4"]] - 1) * 100 if btc is not None and len(btc) > p["H4"] else np.nan
     for s in syms:
         if s not in D or s == "BTC" and "BTC" not in U.crypto.values: continue
         df, price = D[s]
@@ -451,6 +464,14 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
         # force contre BTC À LA BOUGIE DU SIGNAL (et non maintenant : une crypto qui a rechuté depuis reste un vrai signal)
         rel = lambda h: np.r_[np.full(h, np.nan), (cl[h:] / cl[:-h] - bc[h:] / bc[:-h]) * 100]
         F4, F24 = rel(p["H4"]), rel(p["D1"]); lo = last - fresh_h * p["H1"] + 1
+        # 👀 à surveiller : la base des 2 règles (plus forte que BTC 24 h) est là, il manque le déclencheur (RSI < 35 + volume ou BTC)
+        if np.isfinite(F24[last]) and F24[last] >= WATCH_MIN and np.isfinite(bc[last - p["D1"] + 1]):
+            dd = rsi_drop(df.close); alert = cl[last] - dd
+            b24 = bc[last] / bc[last - p["D1"] + 1] - 1                    # BTC supposé inchangé pendant la chute
+            f_after = ((alert / cl[last - p["D1"] + 1] - 1) - b24) * 100 if alert > 0 else np.nan
+            watch.append({"crypto": s, "vs BTC 24 h": F24[last], "RSI M5": df.RSI.iat[-1], "prix": price,
+                          "alerte RSI < 35": alert if alert > 0 else np.nan, "chute %": dd / cl[last] * 100,
+                          "force après chute": f_after, "objectif %": X[last]})
         for r in RULES:
             m = _rule_mask(C, r)
             # PAS besoin que la règle soit encore vraie maintenant : comme dans le test, l'entrée est la bougie où elle
@@ -468,8 +489,14 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
                          "entrée": e, "objectif": e * (1 + x / 100), "stop": e * (1 - x / 200), "objectif %": x,
                          "prix": price, "écart %": (price / e - 1) * 100, "vs BTC 4 h": F4[k], "vs BTC 24 h": F24[k]})
     say(1.0, "Terminé")
+    W = pd.DataFrame(watch)
+    if len(W):
+        W["note"] = np.where(W["vs BTC 24 h"] < 5, "presque (force < +5)",
+                    np.where(W["force après chute"] < 5, "la chute lui ferait perdre la force", "prête"))
+        W["_o"] = W["note"].map({"prête": 0, "presque (force < +5)": 1}).fillna(2)
+        W = W.sort_values(["_o", "chute %"]).drop(columns="_o").reset_index(drop=True)
     if not rows:
-        E_ = pd.DataFrame(); E_.attrs = dict(memes_out=gone); return E_
+        E_ = pd.DataFrame(); E_.attrs = dict(memes_out=gone, watch=W, btc4=b4_now); return E_
     T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
     # une ligne par crypto : la règle la plus récente, avec le nombre de règles allumées
     T["règles"] = T.groupby("crypto").règle.transform("count")
@@ -490,13 +517,28 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
     follow = pd.concat([follow[~done_], follow[done_].head(keep_done)]).sort_values("allumée", ascending=False)
     take_ = take
     out = pd.concat([take_, follow]).reset_index(drop=True)
-    out.attrs = dict(total=n_all, market_drop=drop, memes_out=gone, hidden=n_all - len(out), n_take=len(take_))
+    out.attrs = dict(total=n_all, market_drop=drop, memes_out=gone, hidden=n_all - len(out), n_take=len(take_), watch=W, btc4=b4_now)
     return out
+
+
+def watch_text(T, fmt=lambda v: f"{v:.6g}"):
+    W = T.attrs.get("watch")
+    if W is None: return ""
+    b4 = T.attrs.get("btc4", np.nan)
+    L = [f"\n👀 À SURVEILLER (déjà plus fortes que BTC sur 24 h, il manque le déclencheur) · BTC 4 h {b4:+.1f} %"
+         + (" → déclencheur « BTC en baisse » déjà là" if b4 < -1 else " (règle 2 : il faut BTC < −1 % sur 4 h)")]
+    if not len(W): return L[0] + "\n   aucune en ce moment."
+    for _, r in W.iterrows():
+        al = (f"alarme TradingView : prix sous {fmt(r['alerte RSI < 35'])} (≈ −{r['chute %']:.1f} % d'un coup → RSI M5 < 35)"
+              if r["chute %"] > 0 and np.isfinite(r["alerte RSI < 35"]) else "RSI M5 déjà sous 35 : il manque volume ×3 ou BTC en baisse")
+        L.append(f"   {'👀' if r.note == 'prête' else '·'} {r.crypto} · vs BTC 24 h {r['vs BTC 24 h']:+.1f} pts · RSI M5 {r['RSI M5']:.0f} · "
+                 f"prix {fmt(r.prix)} · {al}" + ("" if r.note == "prête" else f" · {r.note}"))
+    return "\n".join(L)
 
 
 def live_text(T, fmt=lambda v: f"{v:.6g}"):
     now = pd.Timestamp.now(tz="Europe/Paris").strftime("%d/%m %H:%M")
-    if not len(T): return f"Candidats {now} : aucune des 2 règles allumée dans les {FOLLOW_H} dernières heures."
+    if not len(T): return f"Candidats {now} : aucune des 2 règles allumée dans les {FOLLOW_H} dernières heures." + watch_text(T, fmt)
     a = T.attrs
     line = lambda r: (f"{r['état']} · {r.crypto} · {r['règle']} · allumée {r['allumée'].tz_convert('Europe/Paris'):%d/%m %H:%M} · "
                       f"entrée {fmt(r['entrée'])} · objectif {fmt(r.objectif)} (+{r['objectif %']:.1f} %) · stop {fmt(r.stop)} "
@@ -513,7 +555,7 @@ def live_text(T, fmt=lambda v: f"{v:.6g}"):
     if len(fo):
         L.append(f"\nSUIVI des signaux des {FOLLOW_H} dernières heures (ne pas entrer : trop tard) :")
         L += [line(r) for _, r in fo.iterrows()]
-    return "\n".join(L)
+    return "\n".join(L) + watch_text(T, fmt)
 
 
 # ---------------- test long des règles retenues (sans les re-choisir) ----------------
