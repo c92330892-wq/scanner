@@ -259,7 +259,8 @@ def _episodes(e, R, ep):
 
 def _stats(r, b):
     """moyenne, marge (1 SE) et verdict d'un groupe d'entrées r face au hasard b (R)."""
-    n = len(r); m = r.mean() if n else np.nan; base = b.mean() if len(b) else np.nan
+    n = len(r); m = r.mean() if n else np.nan
+    base = float(b) if np.isscalar(b) else (b.mean() if len(b) else np.nan)
     se = r.std(ddof=1) / np.sqrt(n) if n > 1 else np.nan
     if n < 20 or not np.isfinite(se): v = "⚪ trop peu de cas"
     elif m - base >= 2 * se and m > 0: v = "🟢 bat le hasard ET gagne de l'argent"
@@ -280,25 +281,31 @@ def evaluate(V, max_k=3, min_train=40, top=15):
     ep = x.t.dt.floor(EP).astype("int64").to_numpy()
     names = [n for _, n, _ in CONDS]
     M = {n: x[n].to_numpy() & ok for n in names}
-    need = {n: (x["_" + DATA[GROUP[n]]].to_numpy() if GROUP[n] in DATA else np.ones(len(x), bool)) & ok for n in names}
     combos = [c for k in range(1, max_k + 1) for c in combinations(names, k) if len({GROUP[n] for n in c}) == k]
-    res = []
+    res, BASE = [], {}
     for c in combos:
-        m = M[c[0]].copy(); av = need[c[0]].copy()
-        for n in c[1:]: m &= M[n]; av &= need[n]
+        m = M[c[0]].copy()
+        for n in c[1:]: m &= M[n]
+        # « hasard » = toutes les bougies où les données de la combinaison existent ; ne dépend que des sources
+        # utilisées : calculé une fois par jeu de sources (garder un masque par combinaison saturait la mémoire)
+        key = frozenset(DATA[GROUP[n]] for n in c if GROUP[n] in DATA)
+        if key not in BASE:
+            av = ok.copy()
+            for d in key: av &= x["_" + d].to_numpy()
+            BASE[key] = (R[av & tr].mean() if (av & tr).any() else np.nan, R[av & ~tr].mean() if (av & ~tr).any() else np.nan)
         e = _entries(m, coin, V["p"]["GAP"])
         et, ev = e[tr[e]], e[~tr[e]]
         if len(et) < min_train: continue
-        rt, bt = _episodes(et, R, ep), R[av & tr]
+        rt = _episodes(et, R, ep); bt, bv = BASE[key]
         if len(rt) < 20: continue
         se = rt.std(ddof=1) / np.sqrt(len(rt))
-        t = (rt.mean() - bt.mean()) / se if len(bt) and se > 0 else np.nan
-        res.append(dict(c=c, et=et, ev=ev, av=av, t=t, rt=rt.mean(), bt=bt.mean() if len(bt) else np.nan))
+        t = (rt.mean() - bt) / se if np.isfinite(bt) and se > 0 else np.nan
+        res.append(dict(c=c, et=et, ev=ev, bv=bv, t=t, rt=rt.mean(), bt=bt))
     if not res: return dict(table=pd.DataFrame(), tested=len(combos), kept=0)
     # sur TOUTES les combinaisons retenues : combien battent le hasard en vérification (le hasard seul en donnerait ~2-3 %)
     good = 0
     for r in res:
-        n, m, b, se, _ = _stats(_episodes(r["ev"], R, ep), R[r["av"] & ~tr])
+        n, m, b, se, _ = _stats(_episodes(r["ev"], R, ep), r["bv"])
         r["vt"] = bool(n >= 20 and np.isfinite(se) and m - b >= 2 * se)
         r["win"] = r["vt"] and m > 0
         good += r["vt"]
@@ -308,7 +315,7 @@ def evaluate(V, max_k=3, min_train=40, top=15):
     res = sorted(res, key=lambda r: -np.nan_to_num(r["t"], nan=-1e9))[:top]
     def row(r):
         ev = r["ev"]
-        n, m, b, se, v = _stats(_episodes(ev, R, ep), R[r["av"] & ~tr])
+        n, m, b, se, v = _stats(_episodes(ev, R, ep), r["bv"])
         return {"verdict": v, "combinaison": " + ".join(r["c"]), "n choix": len(r["et"]), "ép choix": len(set(ep[r["et"]])),
                 "€ choix": r["rt"] * 10, "trades vérif": len(ev),
                     "hasard choix €": r["bt"] * 10, "n vérif": n, "€ vérif": m * 10, "marge ±€": 2 * se * 10,
