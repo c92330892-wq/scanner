@@ -714,6 +714,9 @@ def longtest_extra(L):
         tail = f"objectif {(y.W == 1).mean() * 100:.0f} %" if col == "R" else f"trades gagnants {(y[col] > 0).mean() * 100:.0f} %"
         return f"{m * 10:+.2f} € ± {2 * se * 10:.2f} (n {n} épisodes / {len(y)} trades, {tail})"
 
+    import macro
+    import data
+    p_min = data.TF_MIN[RULES_TF]
     f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m/%y")
     out = [f"DÉTAIL · période jamais vue ({f(L['start'])} → {f(CHOICE[0])}) · sans meme coins · hasard {hz:+.2f} € pour 10 € risqués",
            "Attention : on découpe en beaucoup de groupes ; un écart ne compte que s'il dépasse nettement les marges (±).", ""]
@@ -743,5 +746,11 @@ def longtest_extra(L):
                    f"{int(x.R_conf.notna().sum())}/{len(x)} signaux confirmés")
         out.append(f"        par signal, entrée confirmée (0 € si pas de confirmation) : {st(xc, 'R_c0')}")
         out.append(f"        par signal, entrée au signal (actuelle) : {st(x)}")
+        # 3) annonces US (CPI, emploi, FOMC, PIB) : entrée à la clôture de la bougie M5
+        nr = macro.near(x.t + pd.Timedelta(minutes=p_min))
+        out.append("  3) Annonces US (CPI, emploi, FOMC, PIB)")
+        for lab, m in (("entrée dans les 4 h AVANT une annonce", nr == "avant"), ("entrée dans les 4 h APRÈS une annonce", nr == "après"),
+                       ("loin des annonces", nr == "")):
+            out.append(f"     {lab} : {st(x[m])}")
         out.append("")
     return "\n".join(out)

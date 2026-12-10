@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -109,6 +109,11 @@ tab1, tab5, tab2, tab4 = st.tabs(["🔎 Scanner", "📈 Marché", "📊 Analyse"
 # ======================= SCANNER =======================
 with tab1:
     st.markdown("### 🔎 Candidats")
+    MU_, MS_ = macro.upcoming_text(48)
+    for m_ in MU_:
+        st.warning(f"🏛️ Annonce US : {m_}. Gros mouvements possibles juste après : évite d'entrer dans l'heure qui précède.")
+    if MS_:
+        st.caption(f"🏛️ Calendrier des annonces US à mettre à jour ({', '.join(MS_)} : plus de date connue).")
     t1_, t2_ = st.columns(2)
     ML_ON = t1_.toggle("Seulement ma liste", value=False, key="m_my")
     NO_MEME = t2_.toggle("Écarter les meme coins", value=True, key="m_nomeme",
@@ -267,6 +272,24 @@ with tab4:
             st.code(combos.longtest_text(L_, T_), language=None)
             st.markdown("**🔎 Détail : effet d'annonce et ta méthode EMA**")
             st.code(combos.longtest_extra(L_), language=None)
+    with st.container(border=True):
+        st.markdown("**🏛️ Annonces US : le prix bouge-t-il avant ?**")
+        st.caption("Inflation (CPI), emploi (NFP, chômage), taux de la Fed (FOMC), PIB, dates officielles. Compare les heures avant / après "
+                   "chaque annonce à des journées normales à la même heure : mouvements anormaux AVANT, et le sens d'avant "
+                   "annonce-t-il le sens de la réaction ? Si oui : des acteurs savaient. BTC + panier d'altcoins (hors meme coins), bougies 15 min. "
+                   "≈ 2 à 10 min.")
+        ma1, ma2 = st.columns(2)
+        ma_days = ma1.radio("Historique", [180, 365], index=1, horizontal=True, key="ma_days", format_func=lambda d: f"{d} j")
+        ma_n = ma2.radio("Altcoins", [5, 10, 20], index=1, horizontal=True, key="ma_n")
+        if st.button("🏛️ Tester les annonces US", key="ma_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_ma = macro.analyse(macro.collect(ma_days, ma_n, lambda f, t: bar.progress(min(f, 1.0), t)))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        if "res_ma" in st.session_state:
+            st.code(macro.text(st.session_state.res_ma), language=None)
 
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
