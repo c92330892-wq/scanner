@@ -428,7 +428,10 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
             r = R_.loc[c]
             return r["état"].startswith(("✅", "❌")) and pd.Timestamp.now(tz="UTC") - r["allumée"] >= gap
         W = W[W.crypto.map(_keep)].reset_index(drop=True)
-        W.loc[W.crypto.isin(R_.index), "note"] = W["note"] + " · trade précédent terminé"
+        for i in W.index[W.crypto.isin(R_.index)]:
+            r = R_.loc[W.at[i, "crypto"]]
+            quoi = "STOP touché" if r["état"].startswith("❌") else "objectif atteint"
+            W.at[i, "note"] += f" · trade précédent ({r['allumée'].tz_convert('Europe/Paris'):%H:%M}) : {quoi}"
     if not rows:
         E_ = pd.DataFrame(); E_.attrs = dict(memes_out=gone, watch=W, btc4=b4_now); return E_
     T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
@@ -497,11 +500,12 @@ CHOICE = (pd.Timestamp("2026-11-10", tz="UTC"), FROZEN)   # période où elles o
 BASE_STEP = 6          # hasard : une bougie M5 sur 6 (toutes les 30 min), assez pour une moyenne fiable
 
 
-def outcome_at(df, X, idx, H):
-    """Comme outcome(), mais seulement aux bougies idx (beaucoup moins de mémoire sur un an de M5)."""
+def outcome_at(df, X, idx, H, with_exit=False):
+    """Comme outcome(), mais seulement aux bougies idx (beaucoup moins de mémoire sur un an de M5).
+    with_exit : renvoie aussi le nombre de bougies jusqu'à la sortie (objectif, stop ou fin des H bougies)."""
     hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
     idx = np.asarray(idx, dtype=int); idx = idx[idx + H < len(cl)]
-    R = np.full(len(idx), np.nan); W = np.full(len(idx), np.nan)
+    R = np.full(len(idx), np.nan); W = np.full(len(idx), np.nan); OUT = np.full(len(idx), H)
     for a in range(0, len(idx), 5000):                         # par paquets : 5000 × 288 bougies au plus en mémoire
         k = idx[a:a + 5000]; x = X[k][:, None] / 100; c = cl[k][:, None]
         j = k[:, None] + np.arange(1, H + 1)[None, :]
@@ -510,8 +514,9 @@ def outcome_at(df, X, idx, H):
         w = np.where(fu < fd, 1.0, np.where(fd < H, -1.0, 0.0)); stop = X[k] / 200
         r = np.where(w == 1, 2.0, np.where(w == -1, -1.0, (cl[k + H] / cl[k] - 1) / stop))
         R[a:a + 5000], W[a:a + 5000] = r - FEE / stop, w
+        OUT[a:a + 5000] = np.where(w == 1, fu + 1, np.where(w == -1, fd + 1, H))
     bad = ~np.isfinite(X[idx]); R[bad] = np.nan; W[bad] = np.nan
-    return idx, R, W
+    return (idx, R, W, OUT) if with_exit else (idx, R, W)
 
 
 CONF_WAIT = 24          # entrée « confirmée » : 1re clôture au-dessus de l'EMA20 dans les 2 h qui suivent le signal
@@ -589,8 +594,9 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                 for c in r:
                     if GROUP[c] in DATA: av &= have[DATA[GROUP[c]]]
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
-                k, R, W = outcome_at(df, X, e, H)
-                E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, **_extras(df, X, k, H, bc, p)}))
+                k, R, W, OUT = outcome_at(df, X, e, H, with_exit=True)
+                E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W,
+                                       "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **_extras(df, X, k, H, bc, p)}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
             B.append(pd.DataFrame({"t": df.index[k], "R": R, "spot": have["spot"][k], "coin": s}))
         del D
@@ -677,6 +683,12 @@ def longtest_extra(L):
     if not L: return "Pas de détail (pas de données BTC)."
     E, B = L["E"], L["B"]
     if not len(E) or "f24" not in E: return "Pas de détail (relance le test long)."
+    if "t_out" in E:                                        # trade précédent sur la même crypto (même règle), sur TOUT l'historique
+        E = E.sort_values(["règle", "coin", "t"])
+        g = E.groupby(["règle", "coin"])
+        pt, pw = g.t_out.shift(), g.W.shift()
+        recent = (E.t - pt) <= pd.Timedelta(hours=24)
+        E = E.assign(prev=np.select([pt > E.t, (pw == -1) & recent, (pw == 1) & recent], ["ouvert", "stop", "objectif"], "première"))
     E = E[(_period(E.t) == "avant") & ~E.meme].assign(ep=lambda d: d.t.dt.floor(EP))
     base = B[(_period(B.t) == "avant") & ~B.meme].R.to_numpy()
     hz = base.mean() * 10 if len(base) else np.nan
@@ -726,5 +738,11 @@ def longtest_extra(L):
         for lab, m in (("entrée dans les 4 h AVANT une annonce", nr == "avant"), ("entrée dans les 4 h APRÈS une annonce", nr == "après"),
                        ("loin des annonces", nr == "")):
             out.append(f"     {lab} : {st(x[m])}")
+        if "prev" in x:
+            out.append("  4) Re-entrer sur une crypto qui vient de donner un trade ?")
+            for lab, k in (("1er signal (aucun trade terminé sur elle dans les 24 h)", "première"),
+                           ("re-entrée après un STOP de moins de 24 h", "stop"), ("re-entrée après un OBJECTIF de moins de 24 h", "objectif"),
+                           ("nouveau signal alors que le trade précédent est encore ouvert", "ouvert")):
+                out.append(f"     {lab} : {st(x[x.prev == k])}")
         out.append("")
     return "\n".join(out)
