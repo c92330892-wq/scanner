@@ -519,43 +519,90 @@ def outcome_at(df, X, idx, H, with_exit=False):
     return (idx, R, W, OUT) if with_exit else (idx, R, W)
 
 
-# ---- sorties à comparer : objectif et stop en multiples de X (l'objectif actuel, ≥ 4 %), + stops « sous le dernier creux » ----
-TGT_MULT = [0.5, 0.75, 1.0, 1.5, 2.0, 2.5, None]          # None = pas d'objectif : sortie au bout de 24 h
-STP_MULT = [0.25, 0.5, 0.75, 1.0, "creux24h"]            # creux24h : sous le plus bas des 24 h (−0,2 %), là où la force a commencé
-# (« sous le creux de la dernière heure » a été essayé : l'entrée se fait AU creux, ce stop tombait presque toujours à 0,5 %)
-STP_MIN = 0.5                                             # un stop « creux » n'est jamais à moins de 0,5 % de l'entrée
+# ---- sorties à comparer ----
+# Objectifs et stops en multiples de X (l'objectif actuel, ≥ 4 %), et en ZONES du graphique, définies sur la montée des
+# 24 h (plus bas L → plus haut H, avant l'entrée) et la chute qui a donné le signal (H → entrée e) :
+TGT_KEYS = [0.5, 0.75, 1.0, 1.5, 2.0, 2.5, None,          # None = pas d'objectif : vente au bout de 24 h
+            "fib50", "fib618", "h24", "ext1272", "fvg"]
+STP_KEYS = [0.25, 0.5, 0.75, 1.0, "creux24h", "fib618", "fib786", "fvg"]
+TGT_NAMES = {"fib50": "retour à 50 % de la chute (Fibonacci)", "fib618": "retour à 61,8 % de la chute (Fibonacci)",
+             "h24": "retour au plus haut 24 h", "ext1272": "extension 1,272 de la montée",
+             "fvg": "comblement du FVG baissier laissé par la chute"}
+STP_NAMES = {"creux24h": "sous le plus bas 24 h", "fib618": "sous le 61,8 % de la montée (Fibonacci)",
+             "fib786": "sous le 78,6 % de la montée (Fibonacci)", "fvg": "sous le FVG haussier non comblé de la montée"}
+STP_MIN, TGT_MIN = 0.5, 0.6        # un stop est au moins à 0,5 % sous l'entrée ; un objectif au moins à +0,6 % (les frais)
+# Zone absente (pas de FVG, objectif trop près, niveau déjà sous le prix…) : objectif actuel / niveau suivant / plus bas 24 h.
+# La part des trades où la zone existait vraiment est affichée.
 
 
 def _gname(t, sm):
     return f"g_{t}_{sm}"
 
 
+def _zones(hi, lo, e, j, D1, X):
+    """Prix des objectifs et des stops « zones » pour une entrée à e (clôture de la bougie j), et s'ils existaient vraiment."""
+    a = j - D1 + 1
+    ih = a + int(np.argmax(hi[a:j + 1])); Hh = hi[ih]
+    il = a + int(np.argmax(-lo[a:ih + 1])); Ll = lo[il]
+    tmin, smax = e * (1 + TGT_MIN / 100), e * (1 - STP_MIN / 100)
+    fallback_t = e * (1 + X / 100)
+    T, Tok = {}, {}
+    drop = Hh - e
+    for kk, v in (("fib50", e + .5 * drop), ("fib618", e + .618 * drop), ("h24", Hh), ("ext1272", Ll + 1.272 * (Hh - Ll))):
+        Tok[kk] = bool(drop > 0 and v >= tmin); T[kk] = v if Tok[kk] else fallback_t
+    # FVG baissier pendant la chute (entre le plus haut et l'entrée) : bas[i-2] > haut[i] ; comblé quand le prix remonte au bas[i-2]
+    top = np.inf
+    for i in range(max(ih + 2, a + 2), j + 1):
+        z = lo[i - 2]
+        if z > hi[i] and z >= tmin and (i == j or hi[i + 1:j + 1].max() < z): top = min(top, z)
+    Tok["fvg"] = bool(np.isfinite(top)); T["fvg"] = top if Tok["fvg"] else fallback_t
+    S, Sok = {}, {}
+    low24 = min(lo[a:j + 1].min() * 0.998, smax)
+    S["creux24h"], Sok["creux24h"] = low24, True
+    rng = Hh - Ll
+    f786 = (Hh - .786 * rng) * 0.998
+    Sok["fib786"] = bool(rng > 0 and f786 <= smax); S["fib786"] = f786 if Sok["fib786"] else low24
+    f618 = (Hh - .618 * rng) * 0.998
+    Sok["fib618"] = bool(rng > 0 and f618 <= smax); S["fib618"] = f618 if Sok["fib618"] else S["fib786"]
+    # FVG haussier pendant la montée (entre le plus bas et le plus haut) : bas[i] > haut[i-2], jamais revisité jusqu'à l'entrée
+    best = -np.inf
+    for i in range(max(il + 2, a + 2), ih + 1):
+        z = hi[i - 2]
+        if i < j and lo[i] > z and lo[i + 1:j + 1].min() > z and z * 0.998 <= smax: best = max(best, z * 0.998)
+    Sok["fvg"] = bool(np.isfinite(best)); S["fvg"] = best if Sok["fvg"] else low24
+    return T, Tok, S, Sok
+
+
 def _exit_grid(df, X, k, H, p):
     """Pour chaque entrée k, le résultat (R net de frais, 1 R = la distance du stop) de chaque couple objectif / stop.
-    Même règle que le test : bougie qui touche les deux = stop ; sinon sortie à la clôture au bout de H bougies.
-    Aussi : montée max (mfe) et baisse max (mae) en % pendant les 24 h, sans tenir compte d'aucun stop."""
+    Même règle que le test : bougie qui touche les deux = stop ; sinon vente à la clôture au bout de H bougies.
+    Aussi : montée max (mfe) et baisse max (mae) en % pendant les 24 h, sans tenir compte d'aucun stop ;
+    distance (%) de chaque zone (dt_*, ds_*) et si elle existait vraiment (ft_*, fs_*)."""
     hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
-    out = {_gname(t, sm): np.full(len(k), np.nan) for t in TGT_MULT for sm in STP_MULT}
-    out.update(mfe=np.full(len(k), np.nan), mae=np.full(len(k), np.nan), stop_creux24h=np.full(len(k), np.nan))
+    nan = lambda: np.full(len(k), np.nan)
+    out = {_gname(t, sm): nan() for t in TGT_KEYS for sm in STP_KEYS}
+    out.update(mfe=nan(), mae=nan(), **{f"dt_{z}": nan() for z in TGT_NAMES}, **{f"ft_{z}": nan() for z in TGT_NAMES},
+               **{f"ds_{z}": nan() for z in STP_NAMES}, **{f"fs_{z}": nan() for z in STP_NAMES})
     for i, j in enumerate(k):
         if j + H >= len(cl) or j < p["D1"] or not np.isfinite(X[j]): continue
         e = cl[j]; h = hi[j + 1:j + H + 1]; l = lo[j + 1:j + H + 1]; end = cl[j + H]
         out["mfe"][i] = (h.max() / e - 1) * 100; out["mae"][i] = (l.min() / e - 1) * 100
-        stops = {}
-        for sm in STP_MULT:
-            if sm == "creux24h": sp = min(lo[j - p["D1"] + 1:j + 1].min() * 0.998, e * (1 - STP_MIN / 100))
-            else: sp = e * (1 - X[j] * sm / 100)
-            stops[sm] = sp
-        out["stop_creux24h"][i] = (1 - stops["creux24h"] / e) * 100
-        for sm, sp in stops.items():
+        T, Tok, S, Sok = _zones(hi, lo, e, j, p["D1"], X[j])
+        for z in TGT_NAMES: out[f"dt_{z}"][i] = (T[z] / e - 1) * 100; out[f"ft_{z}"][i] = Tok[z]
+        for z in STP_NAMES: out[f"ds_{z}"][i] = (1 - S[z] / e) * 100; out[f"fs_{z}"][i] = Sok[z]
+        tp = {t: (None if t is None else T[t] if isinstance(t, str) else e * (1 + X[j] * t / 100)) for t in TGT_KEYS}
+        sp_ = {sm: (S[sm] if isinstance(sm, str) else e * (1 - X[j] * sm / 100)) for sm in STP_KEYS}
+        ft_ = {}
+        for t, v in tp.items():
+            if v is None: ft_[t] = H
+            else: w = np.flatnonzero(h >= v); ft_[t] = w[0] if len(w) else H
+        for sm, sp in sp_.items():
             frac = 1 - sp / e
-            hit_s = np.flatnonzero(l <= sp); fs = hit_s[0] if len(hit_s) else H
-            for t in TGT_MULT:
-                if t is None: ft = H
-                else:
-                    hit_t = np.flatnonzero(h >= e * (1 + X[j] * t / 100)); ft = hit_t[0] if len(hit_t) else H
+            w = np.flatnonzero(l <= sp); fs = w[0] if len(w) else H
+            for t, v in tp.items():
+                ft = ft_[t]
                 if fs < H and fs <= ft: r = -1.0                                   # stop d'abord (ou même bougie : prudent)
-                elif ft < H: r = X[j] * t / 100 / frac
+                elif ft < H: r = (v / e - 1) / frac
                 else: r = (end / e - 1) / frac
                 out[_gname(t, sm)][i] = r - FEE / frac
     return out
@@ -724,14 +771,21 @@ def _exits_text(x, st):
     x = x.dropna(subset=[_gname(1.0, 0.5)])
     if len(x) < 40: return ["  5) Objectif / stop : trop peu de trades."]
     xm = float(np.nanmedian(x.X)); f1 = lambda v: f"{v:.1f}".replace(".0", "").replace(".", ",")
-    sd = {0.25: f1(.25 * xm), 0.5: f1(.5 * xm), 0.75: f1(.75 * xm), 1.0: f1(xm), "creux24h": f1(np.nanmedian(x.stop_creux24h))}
-    tl = lambda t: "pas d'objectif (vente à 24 h)" if t is None else f"objectif +{f1(t * xm)} %"
-    sl = lambda sm: f"stop sous le plus bas des 24 h (≈ −{sd[sm]} %, varie)" if sm == "creux24h" else f"stop −{sd[sm]} %"
+    def tl(t):
+        if t is None: return "pas d'objectif (vente à 24 h)"
+        if isinstance(t, str):
+            return (f"{TGT_NAMES[t]} (≈ +{f1(np.nanmedian(x[f'dt_{t}']))} %, existe {x[f'ft_{t}'].mean() * 100:.0f} %)")
+        return f"objectif +{f1(t * xm)} %"
+    def sl(sm):
+        if isinstance(sm, str):
+            return f"stop {STP_NAMES[sm]} (≈ −{f1(np.nanmedian(x[f'ds_{sm}']))} %" + (
+                "" if sm == "creux24h" else f", existe {x[f'fs_{sm}'].mean() * 100:.0f} %") + ")"
+        return f"stop −{f1(sm * xm)} %"
     cut = x.t.quantile(TRAIN); a, b = x[x.t < cut], x[x.t >= cut]
     f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m/%y")
     res = []
-    for t in TGT_MULT:
-        for sm in STP_MULT:
+    for t in TGT_KEYS:
+        for sm in STP_KEYS:
             c = _gname(t, sm); ep = a.groupby("ep")[c].mean()
             if len(ep) >= 20: res.append((ep.mean(), t, sm, c))
     res.sort(key=lambda r: -r[0])
@@ -739,10 +793,13 @@ def _exits_text(x, st):
     L = [f"  5) Meilleurs objectif et stop ? (valeurs typiques de ces trades ; choisis sur {f(x.t.min())} → {f(cut)}, "
          f"vérifiés sur {f(cut)} → {f(x.t.max())}, jamais vus pendant le choix ; {len(res)} couples testés)"]
     L.append(f"     ACTUEL · {tl(1.0)} · {sl(0.5)} : choix {a.groupby('ep')[cur].mean().mean() * 10:+.2f} € → vérif {st(b, cur)}")
-    for m, t, sm, c in res[:5]:
+    for m, t, sm, c in res[:6]:
         if c == cur: continue
         L.append(f"     {tl(t)} · {sl(sm)} : choix {m * 10:+.2f} € → vérif {st(b, c)}")
     L.append(f"     le moins bon au choix : {tl(res[-1][1])} · {sl(res[-1][2])} : choix {res[-1][0] * 10:+.2f} €")
+    L.append("     TES ZONES, une à la fois (l'autre réglage reste l'actuel), sur la période de vérification :")
+    for z in TGT_NAMES: L.append(f"        {tl(z)} · stop −{f1(.5 * xm)} % : {st(b, _gname(z, 0.5))}")
+    for z in STP_NAMES: L.append(f"        objectif +{f1(xm)} % · {sl(z)} : {st(b, _gname(1.0, z))}")
     mf, ma = x.mfe, x.mae
     L.append("     montée max dans les 24 h après l'entrée (part des trades) : "
              + " · ".join(f"≥ +{v} % : {(mf >= v).mean() * 100:.0f} %" for v in (2, 3, 4, 6, 10)))
