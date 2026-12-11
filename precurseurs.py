@@ -221,7 +221,7 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     if np.isfinite(ns) or np.isfinite(nf):
         ns0, nf0 = (0 if not np.isfinite(ns) else ns), (0 if not np.isfinite(nf) else nf)
         if ns0 > 0 and ns0 >= nf0:
-            why.append("achats spot au départ"); m = "le départ vient du SPOT : de vrais acheteurs"
+            why.append("achats spot au départ"); m = "le départ vient du SPOT : de vrais acheteurs" + (" (pendant que les futures vendaient)" if nf0 < 0 else "")
         elif nf0 > 0:
             why.append("futures au départ"); m = "le départ vient des FUTURES : des traders à levier"
         elif not (np.isfinite(ns) and np.isfinite(nf)):
@@ -355,7 +355,8 @@ def text(R):
         if "erreur" in r: L.append(f"\n{r['crypto']} : {r['erreur']}"); continue
         L.append(f"\n{r['crypto']} · hausse {r['hausse %']:+.1f} % du {t(r['t bas'])} ({r['bas']:.6g}) au {t(r['t haut'])} ({r['haut']:.6g})"
                  + (f" · BTC pendant ce temps {r['BTC pendant %']:+.1f} %" if r["BTC pendant %"] is not None else "")
-                 + (f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet" if r['depuis le sommet %'] <= 0
+                 + (" · maintenant au sommet" if abs(r['depuis le sommet %']) < 0.05 else
+                    f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet" if r['depuis le sommet %'] < 0
                     else f" · maintenant {r['depuis le sommet %']:+.1f} % AU-DESSUS du sommet (la hausse continue)"))
         if r.get("cause"):
             L += ["  " + x for x in r["cause"]["texte"]]
