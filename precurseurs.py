@@ -187,9 +187,11 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     M["L/S avant"], M["L/S sommet"] = _asof(ls, h0), _asof(ls, hT + pd.Timedelta(hours=1))
     if D.get("up") is not None and D.get("up_usdt") is not None:
         up = D["up"].vol_krw / D["up_usdt"].close.reindex(D["up"].index, method="ffill")
-        sp = sum(x.vol_usd.reindex(up.index).fillna(0) for x in (D.get("bn_spot"), D.get("okx_spot")) if x is not None) + up
+        ref = [x for x in (D.get("bn_spot"), D.get("okx_spot")) if x is not None]
+        sp = sum(x.vol_usd.reindex(up.index).fillna(0) for x in ref) + up
         w = (up.index >= h0) & (up.index <= h1)
-        M["part Upbit %"] = up[w].sum() / sp[w].sum() * 100 if sp[w].sum() > 0 else np.nan
+        # sans spot Binance ni OKX, on ne connaît pas le reste du volume : la part Upbit serait faussement 100 %
+        M["part Upbit %"] = up[w].sum() / sp[w].sum() * 100 if ref and sp[w].sum() > 0 else np.nan
     # actualité : avant le départ (peut l'expliquer) / après (commente souvent la hausse)
     nw = nw if nw is not None else pd.DataFrame(columns=["date", "titre", "source"])
     if len(nw): nw = nw[~nw.titre.str.lower().str.contains(NOISE)]
@@ -212,7 +214,7 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     else:
         L.append("📰 Aucune actualité publique trouvée avant le départ"
                  + (f" ; {len(after)} article(s) APRÈS, qui commentent sûrement la hausse" if len(after) else "")
-                 + ("." if why else " → acheteurs informés avant tout le monde, ou achat organisé (pump), possible."))
+                 + " → acheteurs informés avant tout le monde, ou achat organisé (pump), possible.")       # retiré plus bas si une autre cause existe
     ns, nf = M.get("net spot $ départ", np.nan), M.get("net futures $ départ", np.nan)
     if np.isfinite(ns) or np.isfinite(nf):
         ns0, nf0 = (0 if not np.isfinite(ns) else ns), (0 if not np.isfinite(nf) else nf)
@@ -220,10 +222,13 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
             why.append("achats spot au départ"); m = "le départ vient du SPOT : de vrais acheteurs"
         elif nf0 > 0:
             why.append("futures au départ"); m = "le départ vient des FUTURES : des traders à levier"
+        elif not (np.isfinite(ns) and np.isfinite(nf)):
+            m = "pas de conclusion : une partie des achats au marché est inconnue"
         else:
             m = "les vendeurs au marché dominaient au départ : ce sont des ordres d'achat posés (limites) qui ont absorbé, pas des acheteurs pressés"
+        u = lambda v: k(v) if np.isfinite(v) else "inconnu (hors Binance / OKX)"
         L.append(f"🚀 Départ réel {t(t_low)} (le prix décolle du plus bas) · achats nets de {t(h0)} à {t(h1 + pd.Timedelta(hours=1))} : "
-                 f"spot {k(ns0)} · futures {k(nf0)} → {m}")
+                 f"spot {u(ns)} · futures {u(nf)} → {m}")
     pu = M.get("part Upbit %", np.nan)
     if np.isfinite(pu) and pu >= KR_SHARE:
         why.append("Corée (Upbit)"); L.append(f"🇰🇷 Upbit = {pu:.0f} % du volume spot au départ : la Corée a lancé ou porté le mouvement.")
@@ -240,8 +245,10 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
         why.append("squeeze de shorts")
         L.append("🧨 Squeeze : " + " · ".join(x for x in (
             f"shorts liquidés {ss / 1e3:.0f} k$ (longs {sl / 1e3:.0f} k$)" if ss + sl > 0 else "",
-            f"comptes long/short {lb:.2f} → {la:.2f} (de plus en plus de vendeurs à découvert, forcés de racheter)"
+            f"comptes long/short {lb:.2f} → {la:.2f}" + (" (de plus en plus de vendeurs à découvert, forcés de racheter)" if la < lb else "")
             if np.isfinite(lb) and np.isfinite(la) else "") if x))
+    PUMP = " → acheteurs informés avant tout le monde, ou achat organisé (pump), possible."
+    if why: L = [x[:-len(PUMP)] + "." if x.endswith(PUMP) else x for x in L]
     L.insert(0, "CAUSE PROBABLE : " + (" + ".join(dict.fromkeys(why)) if why else "pas assez de données pour conclure"))
     return {"texte": L, "M": M}
 
@@ -361,10 +368,10 @@ def text(R):
                 L.append(f"   {t(e.heure)} ({e['minutes vs sommet']:+.0f} min) {e.signal} · {e['baisse depuis sommet %']:+.1f} %")
         F = r["flux"]
         if F is not None and len(F):
-            L.append("  Flux (3 h avant le bas | au bas | 1 h après | au sommet) :")
-            for c in FL_SHOW:
-                if c in F and F[c].notna().any():
-                    L.append(f"   {c} : " + " | ".join("–" if pd.isna(v) else f"{v:+.3g}" for v in F[c]))
+            rows_ = [f"   {c} : " + " | ".join("–" if pd.isna(v) else f"{v:+.3g}" for v in F[c]) for c in FL_SHOW if c in F and F[c].notna().any()]
+            L.append("  Flux (3 h avant le bas | au bas | 1 h après | au sommet) :" if rows_ else
+                     "  Flux : aucune donnée futures ni Corée trouvée pour cette crypto.")
+            L += rows_
     T = reliability_table(R)
     if len(T):
         bm = {"5m": 5, "15m": 15, "1h": 60}.get(next((r["tf"] for r in R if "tf" in r), "5m"), 5)
