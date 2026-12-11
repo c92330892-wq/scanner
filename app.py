@@ -216,53 +216,11 @@ with tab2:
 # ======================= VÉRIFIER =======================
 with tab4:
     st.markdown("### 🧪 Vérifier les règles")
-    st.caption("🧩 cherche de nouvelles combinaisons de conditions (choix sur l'ancien, vérification sur le récent). "
-               "📅 rejoue les règles retenues sur un an, sans les re-choisir.")
-    v_sel = st.selectbox("Cryptos (🧩)", [50, 100, 150, ML], index=1, key="v_n")
-    v_n, v_only = (100, MY) if v_sel == ML else (v_sel, None)
-    if v_only: st.caption(f"Tests sur ta liste seulement ({len(MY)} cryptos) : moins de signaux, donc des chiffres moins sûrs.")
-    with st.container(border=True):
-        st.markdown("**🧩 Combinaisons de conditions**")
-        st.caption("Teste toutes les combinaisons cohérentes (1, 2 ou 3 conditions) : force contre BTC, tendance, cassure, RSI, volume, "
-                   "achats spot, compression, double signal, croisement EMA (funding, foule long/short, positions ouvertes et "
-                   "tendances H1/H4 retirés : déjà testés, rien de mieux que le hasard). Pour chaque entrée : "
-                   "objectif +X % ou stop −X/2 % en 12 h (X adapté à chaque crypto), frais compris, en € pour 10 € risqués. "
-                   "Les meilleures sont choisies sur les 60 % les plus anciens de l'historique puis vérifiées sur les 40 % récents, "
-                   "jamais vus pendant le choix. Comparé à « entrer au hasard ». Stop large = stop d'au moins 2 % gardé 24 h : "
-                   "les frais pèsent 4 fois moins qu'avec un stop serré. M5 : 30 jours, plusieurs minutes.")
-        cb1, cb2, cb3, cb4 = st.columns(4)
-        cb_tf = cb1.radio("Entrée", ["5m", "15m"], horizontal=True, key="cb_tf", format_func=lambda k: TFN[k])
-        cb_stop = cb2.radio("Stop", ["large", "serré"], horizontal=True, key="cb_stop")
-        cb_days = cb3.radio("Historique", {"5m": [20, 30], "15m": [30, 60]}[cb_tf], index=1, horizontal=True, key=f"cb_days_{cb_tf}",
-                            format_func=lambda d: f"{d} j")
-        cb_k = cb4.radio("Conditions max", [2, 3], index=1, horizontal=True, key="cb_k")
-        if st.button("🧩 Tester toutes les combinaisons", key="cb_go", width="stretch"):
-            bar = st.progress(0.0, "Démarrage…")
-            try:
-                V_ = combos.collect(v_n, cb_days, lambda f, t: bar.progress(min(f, 1.0), t), only=v_only, tf=cb_tf, stop=cb_stop)
-                bar.progress(1.0, "Test des combinaisons…")
-                st.session_state.res_cb = (V_, combos.evaluate(V_, max_k=cb_k))
-            except Exception as e:
-                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
-            bar.empty()
-        CB_ = st.session_state.get("res_cb")
-        if CB_:
-            V_, E_ = CB_
-            T_ = E_.get("both")
-            if T_ is not None and len(T_):
-                st.markdown("**✅ Battent le hasard sur les deux périodes**")
-                st.dataframe(pd.DataFrame({"verdict": T_["verdict"], "combinaison": T_["combinaison"],
-                                           "€ récent": [f"{a_:+.2f} ± {b_:.2f}" for a_, b_ in zip(T_["€ vérif"], T_["marge ±€"])],
-                                           "hasard": T_["hasard vérif €"].map("{:+.2f}".format), "épisodes": T_["n vérif"],
-                                           "objectif %": T_["objectif atteint %"].round(0)}), hide_index=True, width="stretch")
-            elif len(E_["table"]):
-                st.markdown("**✅ Aucune combinaison ne bat le hasard sur les deux périodes.**")
-            st.code(combos.text(*CB_) + "\n\n" + combos.forward_text(combos.forward(V_)), language=None)
     with st.container(border=True):
         st.markdown("**📅 Test long des règles retenues**")
         st.caption("Rejoue SANS les re-choisir les 2 règles retenues (🔎 Candidats), "
                    "sur jusqu'à un an de M5. Les règles ont été choisies sur 10/11 → 10/12 : tout ce qui est avant n'a jamais servi, "
-                   "c'est le vrai test. Teste aussi le MACD à la place du RSI < 35, ou avec lui (en bas du texte). "
+                   "c'est le vrai test. "
                    "Long : garde l'écran allumé pendant le calcul (≈ 5 à 15 min).")
         lt1, lt2 = st.columns(2)
         lt_days = lt1.radio("Historique", [90, 180, 365], index=2, horizontal=True, key="lt_days", format_func=lambda d: f"{d} j")
@@ -287,24 +245,6 @@ with tab4:
             st.code(combos.longtest_text(L_, T_), language=None)
             st.markdown("**🔎 Détail : effet d'annonce et ta méthode EMA**")
             st.code(combos.longtest_extra(L_), language=None)
-    with st.container(border=True):
-        st.markdown("**🏛️ Annonces US : le prix bouge-t-il avant ?**")
-        st.caption("Inflation (CPI), emploi (NFP, chômage), taux de la Fed (FOMC), PIB, dates officielles. Compare les heures avant / après "
-                   "chaque annonce à des journées normales à la même heure : mouvements anormaux AVANT, et le sens d'avant "
-                   "annonce-t-il le sens de la réaction ? Si oui : des acteurs savaient. BTC + panier d'altcoins (hors meme coins), bougies 15 min. "
-                   "≈ 2 à 10 min.")
-        ma1, ma2 = st.columns(2)
-        ma_days = ma1.radio("Historique", [180, 365], index=1, horizontal=True, key="ma_days", format_func=lambda d: f"{d} j")
-        ma_n = ma2.radio("Altcoins", [5, 10, 20], index=1, horizontal=True, key="ma_n")
-        if st.button("🏛️ Tester les annonces US", key="ma_go", width="stretch"):
-            bar = st.progress(0.0, "Démarrage…")
-            try:
-                st.session_state.res_ma = macro.analyse(macro.collect(ma_days, ma_n, lambda f, t: bar.progress(min(f, 1.0), t)))
-            except Exception as e:
-                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
-            bar.empty()
-        if "res_ma" in st.session_state:
-            st.code(macro.text(st.session_state.res_ma), language=None)
 
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
