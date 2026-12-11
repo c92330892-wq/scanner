@@ -880,7 +880,7 @@ def longtest_extra(L):
         if not len(y): return "aucun cas"
         n, m, b, se, v = _stats(y.groupby("ep")[col].mean().to_numpy(), base)
         tail = f"objectif {(y.W == 1).mean() * 100:.0f} %" if col == "R" else f"trades gagnants {(y[col] > 0).mean() * 100:.0f} %"
-        return f"{m * 10:+.2f} € ± {2 * se * 10:.2f} (n {n} épisodes / {len(y)} trades, {tail})"
+        return f"{m * 10:+.2f} € ± " + (f"{2 * se * 10:.2f}" if np.isfinite(se) else "? (1 seul cas)") + f" (n {n} épisodes / {len(y)} trades, {tail})"
 
     import macro
     import data
