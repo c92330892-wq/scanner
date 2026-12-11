@@ -173,7 +173,7 @@ def analyse(sym):
             ratio = perp / spot; R[f"futures/spot {h}h"] = ratio
             # repères : sur les alts, 3 à 10 × est courant (OKX/Binance futures très liquides)
             m = "🔴 levier très dominant" if ratio > 10 else "🟢 spot important (vrais achats/ventes)" if ratio < 3 else "⚪ normal pour un alt"
-            F.append(f"**Volume {h} h** : futures {perp / 1e6:.1f} M$ · spot {spot / 1e6:.1f} M$ (dont Upbit {upv / 1e6:.1f} M$) → {ratio:.1f} × · {m}")
+            F.append(f"**Volume {h} h** (Binance + OKX + Upbit seulement, pas tout le marché) : futures {perp / 1e6:.1f} M$ · spot {spot / 1e6:.1f} M$ (dont Upbit {upv / 1e6:.1f} M$) → {ratio:.1f} × · {m}")
             if h == 24 and spot: R["part Upbit %"] = upv / spot * 100
 
     # achats agressifs
