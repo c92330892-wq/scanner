@@ -150,7 +150,7 @@ def analyse(sym):
         for h in (SHORT_H, 24):
             dp, doi = _chg(price, h), _chg(oi, h)
             if np.isnan(dp) or np.isnan(doi): continue
-            if abs(doi) < OI_FLAT:    m = "⚪ open interest **stable** : le mouvement vient surtout du spot"
+            if abs(doi) < OI_FLAT:    m = "⚪ open interest **stable** : pas de levier ajouté ni retiré"
             elif dp >= 0 and doi > 0: m = "📈 nouveaux **longs** à levier"
             elif dp >= 0:             m = "🔁 **rachat de shorts** (hausse fragile si le spot ne suit pas)"
             elif doi > 0:             m = "📉 nouveaux **shorts**"
@@ -222,7 +222,12 @@ def analyse(sym):
     # résumé
     dp, doi = R.get(f"prix {SHORT_H}h"), R.get(f"OI {SHORT_H}h")
     if dp is not None and doi is not None:
-        if abs(doi) < OI_FLAT:
+        N = nets(D); ns4, nf4 = (float(_last_h(N[c], SHORT_H).sum()) if c in N else np.nan for c in ("net spot $", "net futures $"))
+        if abs(doi) < OI_FLAT and np.isfinite(nf4) and abs(nf4) > 2 * abs(ns4 if np.isfinite(ns4) else 0) and abs(nf4) >= 50_000:
+            k_ = lambda v: f"{v / 1e3:+,.0f} k$".replace(",", " ") if np.isfinite(v) else "?"
+            V.append(f"Open interest stable, mais ce sont les **futures** qui {'achètent' if nf4 > 0 else 'vendent'} au marché "
+                     f"({k_(nf4)} en {SHORT_H} h, spot {k_(ns4)}) : des positions à levier changent de main, ce n'est pas le spot qui mène.")
+        elif abs(doi) < OI_FLAT:
             V.append("Le mouvement récent vient surtout du **spot** (open interest stable) : prises de profit ou vrais achats, pas du levier.")
         elif dp > 0 and doi < 0:
             V.append("La hausse récente ressemble à un **rachat de shorts** : elle s'essouffle souvent si le spot ne prend pas le relais.")
@@ -316,7 +321,7 @@ def since_low(TL, D, look=24):
     if doi is not None:
         L.append(f"open interest {doi:+.1f} % → " + ("des shorts se ferment (rachat de shorts)" if doi < -OI_FLAT and M["prix %"] > 0
                  else "de nouveaux longs à levier entrent" if doi > OI_FLAT and M["prix %"] > 0
-                 else "levier stable : le mouvement vient surtout du spot" if abs(doi) <= OI_FLAT
+                 else "levier stable (ni ajouté ni retiré)" if abs(doi) <= OI_FLAT
                  else "nouveaux shorts" if doi > 0 else "des longs sortent"))
     if ns is not None and nf is not None:
         L.append(f"achats nets (Binance + OKX) : spot {ns / 1e6:+.2f} M$ · futures {nf / 1e6:+.2f} M$ → "
@@ -324,7 +329,7 @@ def since_low(TL, D, look=24):
                     else "ce sont les **futures** qui poussent" if nf > 0 and ns <= 0
                     else "les deux poussent" if ns > 0 and nf > 0
                     else ("vendeurs au marché majoritaires malgré la hausse : ce sont des ordres d'achat limites qui absorbent "
-                          "(ou le prix suit BTC), pas des acheteurs pressés" if M["prix %"] > 0 else "les vendeurs pressés dominent")))
+                          "(ou le prix suit BTC), pas des acheteurs pressés" if M["prix %"] >= 0.5 else "les vendeurs pressés dominent")))
     if "liq shorts $" in M and M["liq shorts $"] + M["liq longs $"] > 0:
         L.append(f"liquidations Gate : shorts {M['liq shorts $'] / 1e3:.0f} k$ · longs {M['liq longs $'] / 1e3:.0f} k$"
                  + (" → shorts liquidés (squeeze)" if M["liq shorts $"] > 2 * M["liq longs $"] else ""))

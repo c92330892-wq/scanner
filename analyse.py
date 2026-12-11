@@ -84,10 +84,13 @@ def analyse(sym, with_pos=True):
         plans.append({"scénario": "🔼 Cassure", "ordre": "stop d'achat", "entrée": entry, "stop": stop, "objectif": t,
                       "gain/risque": (t - entry) / (entry - stop)})
     proba = []
-    if sup and res:
+    if plans and plans[0]["scénario"] == "🔽 Repli":
+        # chances du plan Repli une fois acheté : objectif avant stop, depuis le prix d'entrée (pas depuis le prix actuel :
+        # un support collé au prix donnerait une probabilité sans intérêt)
+        P = plans[0]
         for h in (4, 12, 24):
-            proba.append({"horizon": f"{h} h", f"{fmt_price(res[0])} avant {fmt_price(sup[0])}":
-                          setups.p_target_first(m15, price, res[0], sup[0], hours=h)})
+            proba.append({"horizon": f"{h} h", f"{fmt_price(P['objectif'])} avant {fmt_price(P['stop'])} (repli acheté à {fmt_price(P['entrée'])})":
+                          setups.p_target_first(m15, P["entrée"], P["objectif"], P["stop"], hours=h)})
     c = btc.close if btc is not None else None
     if c is not None and len(c) > 97:
         b24 = (c.iat[-1] / c.iat[-97] - 1) * 100
