@@ -409,7 +409,11 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
             etat = ("❌ stop déjà touché" if k < last and lo_ <= e * (1 - x / 200) else
                   "✅ objectif déjà atteint" if k < last and hi >= e * (1 + x / 100) else
                   "⚠️ déjà parti" if price > e * (1 + x / 400) else "🟢 encore valable")
+            fv = _fvg_target(df, X, [k], p)              # l'objectif tombe-t-il dans un gros FVG (vu à l'entrée) ?
+            f5, f15 = fv["fvg5_1"][0] == 1, fv["fvg15_1"][0] == 1
+            fvg = "5 + 15 min" if f5 and f15 else "5 min" if f5 else "15 min" if f15 else ""
             rows.append({"état": etat, "crypto": s, "règle": " + ".join(r), "allumée": df.index[k] + pd.Timedelta(minutes=p["bar"]),
+                         "FVG": fvg, "bas FVG": fv["fvgb"][0],
                          "entrée": e, "objectif": e * (1 + x / 100), "stop": e * (1 - x / 200), "objectif %": x,
                          "prix": price, "écart %": (price / e - 1) * 100, "vs BTC 4 h": F4[k], "vs BTC 24 h": F24[k]})
     say(1.0, "Terminé")
@@ -481,7 +485,9 @@ def live_text(T, fmt=lambda v: f"{v:.6g}"):
     line = lambda r: (f"{r['état']} · {r.crypto} · {r['règle']} · allumée {r['allumée'].tz_convert('Europe/Paris'):%d/%m %H:%M} · "
                       f"entrée {fmt(r['entrée'])} · objectif {fmt(r.objectif)} (+{r['objectif %']:.1f} %) · stop {fmt(r.stop)} "
                       f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %) · vs BTC 24 h {r['vs BTC 24 h']:+.1f} pts"
-                      + (" · ⚠️ allumée avec le marché" if r["marché"] else ""))
+                      + (" · ⚠️ allumée avec le marché" if r["marché"] else "")
+                      + (f" · ⚠️ objectif dans un gros FVG {r['FVG']} (bas {fmt(r['bas FVG'])}) : vente limite juste en dessous, "
+                         f"vers {fmt(r['bas FVG'] * FVG_BELOW)}" if r.get("FVG") else ""))
     L = [f"Candidats {now} (2 règles retenues, M5, stop large) : {a.get('total', len(T))} signaux sur {FOLLOW_H} h"
          + (f", dont {a['market_drop']} écartés (signal de marché, pas plus forts que BTC)" if a.get("market_drop") else "")
          + (f" · {a['hidden']} non affichés (déjà terminés : objectif ou stop)" if a.get("hidden") else "") + "."
@@ -625,17 +631,24 @@ def _fvg_bear(hi, lo, A):
 
 
 def _in_fvg(hi, i, bot, top, size, j, look, T, m):
-    """T (prix objectif) dans un FVG baissier non comblé, formé dans les `look` bougies jusqu'à j (inclus), taille ≥ m ATR ?"""
+    """T (prix objectif) dans un FVG baissier non comblé, formé dans les `look` bougies jusqu'à j (inclus), taille ≥ m ATR ?
+    Renvoie le bas du plus bas de ces FVG (le premier mur que le prix rencontre), NaN si aucun."""
     sel = (i <= j) & (i > j - look) & (size >= m) & (top > T) & (bot <= T)
+    b = np.nan
     for q in np.flatnonzero(sel):
         mh = hi[i[q] + 1:j + 1].max() if j > i[q] else -np.inf          # plus haut atteint depuis le trou, jusqu'à l'entrée
-        if mh < top[q]: return True                                      # pas comblé (même méché) : le trou compte en entier
-    return False
+        if mh < top[q]: b = bot[q] if not np.isfinite(b) else min(b, bot[q])   # pas comblé (même méché) : compte en entier
+    return b
 
 
-def _fvg_target(df, X, k, p):
+FVG_BELOW = 0.998       # vente limite « juste sous le bas du FVG » : 0,2 % en dessous
+FVG_MIN_GAIN = 0.5      # bas du FVG à moins de +0,5 % de l'entrée : pas la place de gagner → pas de trade
+
+
+def _fvg_target(df, X, k, p, H=None):
     """Pour chaque entrée k (clôture de la bougie M5 k) : l'objectif +X % tombe-t-il dans un gros FVG baissier non comblé
-    en 5 min, en 15 min ? Uniquement avec les bougies terminées à l'entrée."""
+    en 5 min, en 15 min ? Uniquement avec les bougies terminées à l'entrée. fvgb : bas du FVG (gros, 5 ou 15 min).
+    Avec H : R_fb = résultat si la vente limite est mise juste sous ce bas (même stop, 24 h), 0 si pas la place."""
     hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
     A5 = df.ATR.to_numpy()
     # bougies 15 min (heure d'ouverture), avec seulement les bougies 5 min présentes
@@ -649,11 +662,24 @@ def _fvg_target(df, X, k, p):
     last15 = np.searchsorted(d15.index + pd.Timedelta(minutes=15), t_close, side="right") - 1
     L5, L15 = FVG_LOOK_H * p["H1"], FVG_LOOK_H * 4
     out = {f"fvg{u}_{m:g}": np.full(len(k), np.nan) for u in (5, 15) for m in FVG_SIZES}
+    out.update(fvgb=np.full(len(k), np.nan), R_fb=np.full(len(k), np.nan))
     for n_, j in enumerate(k):
         T = cl[j] * (1 + X[j] / 100); j15 = last15[j]
         for m in FVG_SIZES:
-            out[f"fvg5_{m:g}"][n_] = _in_fvg(hi, *F5, j, L5, T, m)
-            out[f"fvg15_{m:g}"][n_] = _in_fvg(h15, *F15, j15, L15, T, m) if j15 >= 2 else np.nan
+            b5 = _in_fvg(hi, *F5, j, L5, T, m)
+            b15 = _in_fvg(h15, *F15, j15, L15, T, m) if j15 >= 2 else np.nan
+            out[f"fvg5_{m:g}"][n_] = np.isfinite(b5)
+            out[f"fvg15_{m:g}"][n_] = np.isfinite(b15) if j15 >= 2 else np.nan
+            if m == FVG_SIZES[0]: out["fvgb"][n_] = np.nanmin([b5, b15]) if np.isfinite([b5, b15]).any() else np.nan
+        b = out["fvgb"][n_]
+        if H is None or not np.isfinite(b) or j + H >= len(cl): continue
+        e = cl[j]; frac = X[j] / 200; stop = e * (1 - frac); tgt = b * FVG_BELOW
+        if tgt < e * (1 + FVG_MIN_GAIN / 100): out["R_fb"][n_] = 0.0; continue
+        r = (cl[j + H] / e - 1) / frac
+        for q in range(j + 1, j + H + 1):
+            if lo[q] <= stop: r = -1.0; break                                  # stop d'abord (même bougie : prudent)
+            if hi[q] >= tgt: r = (tgt / e - 1) / frac; break
+        out["R_fb"][n_] = r - FEE / frac
     return out
 
 
@@ -733,7 +759,7 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                     if GROUP.get(c) in DATA: av &= have[DATA[GROUP[c]]]
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
                 k, R, W, OUT = outcome_at(df, X, e, H, with_exit=True)
-                more = {**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p), **_fvg_target(df, X, k, p)}
+                more = {**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p), **_fvg_target(df, X, k, p, H)}
                 E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, "X": X[k],
                                        "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **more}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
@@ -936,5 +962,16 @@ def longtest_extra(L):
                            ("15 min seulement", ~a5 & a15), ("dans aucun gros FVG", ~a5 & ~a15),
                            ("très gros FVG 5 min ET 15 min", (y.fvg5_2 == 1) & (y.fvg15_2 == 1))):
                 out.append(f"     {lab} ({m.mean() * 100:.0f} % des trades) : {st(y[m])}")
+            if "R_fb" in y:
+                f_ = a5 | a15
+                z = y.assign(R_skip=np.where(f_, 0.0, y.R), R_fbx=np.where(f_, y.R_fb, y.R))
+                nz = int((f_ & (y.R_fb == 0)).sum())
+                out.append(f"     QUE FAIRE quand l'objectif tombe dans un gros FVG 5 ou 15 min ({f_.mean() * 100:.0f} % des trades) ?")
+                out.append(f"        sur CES trades · garder +X % : {st(z[f_])}")
+                out.append(f"        sur CES trades · vente limite juste sous le bas du FVG (−0,2 %) : {st(z[f_], 'R_fbx')}"
+                           + (f" (dont {nz} sans la place de gagner : pas de trade, 0 €)" if nz else ""))
+                out.append(f"        sur TOUS les trades de la règle · actuel : {st(z)}")
+                out.append(f"        sur TOUS · passer son tour quand l'objectif est dans un FVG (0 €) : {st(z, 'R_skip')}")
+                out.append(f"        sur TOUS · vente sous le bas du FVG quand il y en a un : {st(z, 'R_fbx')}")
         out.append("")
     return "\n".join(out)
