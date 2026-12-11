@@ -262,7 +262,7 @@ with tab4:
         st.markdown("**📅 Test long des règles retenues**")
         st.caption("Rejoue SANS les re-choisir les 2 règles retenues (🔎 Candidats), "
                    "sur jusqu'à un an de M5. Les règles ont été choisies sur 10/11 → 10/12 : tout ce qui est avant n'a jamais servi, "
-                   "c'est le vrai test. "
+                   "c'est le vrai test. Teste aussi le MACD à la place du RSI < 35, ou avec lui (en bas du texte). "
                    "Long : garde l'écran allumé pendant le calcul (≈ 5 à 15 min).")
         lt1, lt2 = st.columns(2)
         lt_days = lt1.radio("Historique", [90, 180, 365], index=2, horizontal=True, key="lt_days", format_func=lambda d: f"{d} j")

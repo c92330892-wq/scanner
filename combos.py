@@ -302,6 +302,34 @@ assert all(n in GROUP for r in RULES for n in r)
 assert all(len({GROUP[n] for n in r}) == len(r) for r in RULES)
 
 
+# ---------------- TEST MACD (11/12) : remplace ou complète « RSI < 35 », dans le 📅 test long seulement ----------------
+# MACD classique (12, 26, 9) sur les bougies M5, comme TradingView. Ces variantes ne servent PAS au scanner.
+MACD_CONDS = {
+    "MACD croise ↑ sous 0": "la ligne MACD passe au-dessus de sa ligne signal, les deux sous 0 (rebond après une baisse)",
+    "MACD sous 0": "ligne MACD sous 0 (version souple : le prix a baissé)",
+    "RSI < 35 dans l'heure": "RSI M5 passé sous 35 au moins une fois dans la dernière heure",
+}
+MACD_RULES = [
+    ("MACD remplace RSI", ("plus fort que BTC 24 h", "MACD croise ↑ sous 0", "volume ×3")),
+    ("MACD remplace RSI", ("plus fort que BTC 24 h", "BTC en baisse 4 h", "MACD croise ↑ sous 0")),
+    ("MACD souple", ("plus fort que BTC 24 h", "MACD sous 0", "volume ×3")),
+    ("MACD souple", ("plus fort que BTC 24 h", "BTC en baisse 4 h", "MACD sous 0")),
+    ("RSI + MACD", ("plus fort que BTC 24 h", "RSI < 35 dans l'heure", "MACD croise ↑ sous 0", "volume ×3")),
+    ("RSI + MACD", ("plus fort que BTC 24 h", "BTC en baisse 4 h", "RSI < 35 dans l'heure", "MACD croise ↑ sous 0")),
+]
+
+
+def macd_features(df, p):
+    """Conditions MACD (12, 26, 9) : bougies jusqu'à la clôture comprise, rien du futur."""
+    m = setups.ema(df.close, 12) - setups.ema(df.close, 26)
+    sg = m.ewm(span=9, adjust=False, min_periods=9).mean()
+    m, sg = m.to_numpy(), sg.to_numpy()
+    d = m - sg; dp = np.r_[np.nan, d[:-1]]
+    r35 = pd.Series((df.RSI < 35).astype(float)).rolling(p["H1"], min_periods=1).max().to_numpy() > 0
+    C = {"MACD croise ↑ sous 0": (d > 0) & (dp <= 0) & (m < 0) & (sg < 0), "MACD sous 0": m < 0, "RSI < 35 dans l'heure": r35}
+    return {k: np.nan_to_num(np.asarray(v, dtype=float), nan=0).astype(bool) for k, v in C.items()}
+
+
 def _rule_mask(C, r):
     m = C[r[0]].copy()
     for n in r[1:]: m = m & C[n]
@@ -653,7 +681,7 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
     import data
     say = progress or (lambda *a: None)
     p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
-    rules = [("retenue", r) for r in RULES]
+    rules = [("retenue", r) for r in RULES] + MACD_RULES
     U, src = data.universe_for(top_n, only)
     syms = [s for s in U.crypto.tolist() if s != "BTC"]
     warm = 7 * D1 + 300; n = days * D1 + warm + H
@@ -675,18 +703,19 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
             h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
             X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
             C, have = features(df, btc, p)
+            C = {**C, **macd_features(df, p)}
             ok = (np.arange(len(df)) >= warm) & (df.index >= start)
             cover["n"] += 1; cover["spot"] += have["spot"][ok].mean() > 0.5
             bc = btc.close.reindex(df.index).ffill().to_numpy()
             for ri, (_v, r) in enumerate(rules):
                 av = ok.copy()
                 for c in r:
-                    if GROUP[c] in DATA: av &= have[DATA[GROUP[c]]]
+                    if GROUP.get(c) in DATA: av &= have[DATA[GROUP[c]]]
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
                 k, R, W, OUT = outcome_at(df, X, e, H, with_exit=True)
+                more = {**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p)} if _v == "retenue" else {}   # détail : règles retenues seulement
                 E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, "X": X[k],
-                                       "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **_extras(df, X, k, H, bc, p),
-                                       **_exit_grid(df, X, k, H, p)}))
+                                       "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **more}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
             B.append(pd.DataFrame({"t": df.index[k], "R": R, "spot": have["spot"][k], "coin": s}))
         del D
@@ -712,7 +741,7 @@ def longtest_table(L):
     out = []
     for ri, (v, r) in enumerate(L["rules"]):
         x = E[E["règle"] == ri]
-        need = {DATA[GROUP[c]] for c in r if GROUP[c] in DATA}
+        need = {DATA[GROUP[c]] for c in r if GROUP.get(c) in DATA}
         b = B
         for d in need: b = b[b[d]]
         row = {"série": v, "règle": " + ".join(r)}
@@ -749,7 +778,13 @@ def longtest_text(L, T):
           f"Données : achats spot sur ≥ la moitié de la période pour {c['spot']}/{c['n']} cryptos. "
           "Attention : les cryptos testées sont celles du top ACTUEL (celles qui ont disparu ne sont pas dedans).",
           f"Meme coins ({L.get('meme_src', '?')}) dans le test : {', '.join(L.get('memes', [])) or 'aucun'}.", ""]
+    hdr = False
     for _, r in T.iterrows():
+        if r["série"] != "retenue" and not hdr:
+            hdr = True
+            L_ += ["", "TEST MACD (12, 26, 9 en M5) à la place du RSI < 35, ou avec lui. Ces variantes n'ont JAMAIS servi à rien choisir : "
+                   "toute l'année compte comme « jamais vu ». À comparer aux 2 règles retenues ci-dessus, même période (AVANT)."]
+            L_ += [f"   · {k} : {d}" for k, d in MACD_CONDS.items()] + [""]
         if "épisodes avant" not in r or pd.isna(r.get("épisodes avant")):
             L_.append(f"[{r['série']}] {r['règle']} : {r['verdict']}"); continue
         if not r["trades avant"] and not r["n choix"] and not r["n après"]:
@@ -757,7 +792,8 @@ def longtest_text(L, T):
         L_.append(f"{r['verdict']} · [{r['série']}] {r['règle']}")
         L_.append(f"   AVANT (jamais vu) : {r['€ avant']:+.2f} € ± {r['marge ±€']:.2f} (n {r['épisodes avant']:.0f} épisodes / "
                   f"{r['trades avant']:.0f} trades, objectif {r['objectif avant %']:.0f} %) · hasard {r['hasard avant €']:+.2f} €")
-        L_.append(f"   choix {r['€ choix']:+.2f} € (n {r['n choix']:.0f} trades) · après le 10/12 {r['€ après']:+.2f} € (n {r['n après']:.0f} trades)")
+        eu = lambda v: f"{v:+.2f} €" if pd.notna(v) else "–"
+        L_.append(f"   choix {eu(r['€ choix'])} (n {r['n choix']:.0f} trades) · après le 10/12 {eu(r['€ après'])} (n {r['n après']:.0f} trades)")
         L_.append(f"   par trimestre : {r['trimestres']}")
         for lab, nom in (("sans memes", "SANS meme coins"), ("memes", "meme coins seuls")):
             if r.get(f"trades {lab}"):
@@ -840,7 +876,7 @@ def longtest_extra(L):
            "Attention : on découpe en beaucoup de groupes ; un écart ne compte que s'il dépasse nettement les marges (±).", ""]
     for ri, (v, r) in enumerate(L["rules"]):
         x = E[E["règle"] == ri]
-        if not len(x): continue
+        if v != "retenue" or not len(x): continue
         out.append(f"■ {' + '.join(r)} · tous : {st(x)}")
         out.append("  1) Effet d'annonce / sell the news ?")
         for lab, m in (("force vs BTC 24 h +5 à +10 pts", x.f24 < 10), ("force +10 à +20 pts", (x.f24 >= 10) & (x.f24 < 20)),
