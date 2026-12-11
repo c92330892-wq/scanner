@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -249,6 +249,25 @@ with tab4:
             st.code(combos.longtest_text(L_, T_), language=None)
             st.markdown("**🔎 Détail : effet d'annonce, méthode EMA, sorties, objectif dans un FVG**")
             st.code(combos.longtest_extra(L_), language=None)
+    with st.container(border=True):
+        st.markdown("**🚀 Test à part : allumage spot**")
+        st.caption("INDÉPENDANT de tes 2 règles. Un gros achat spot arrive d'un coup, sans hausse avant : faut-il entrer tout de suite "
+                   "pour profiter du levier et du rachat de shorts qui peuvent suivre ? Cherche tous les cas sur l'historique (bougies 1 h), "
+                   "mesure la suite (montée max, meilleurs objectif / stop choisis sur l'ancien et vérifiés sur le récent) et compare selon "
+                   "le contexte des futures au moment du signal (open interest, levier, funding, liquidations, comptes à découvert ; Gate). "
+                   "Long : garde l'écran allumé (≈ 5 à 15 min).")
+        ig1, ig2 = st.columns(2)
+        ig_days = ig1.radio("Historique", [180, 365], index=1, horizontal=True, key="ig_days", format_func=lambda d: f"{d} j")
+        ig_n = ig2.radio("Cryptos", [100, 200], index=1, horizontal=True, key="ig_n", format_func=lambda v: f"top {v}")
+        if st.button("🚀 Lancer le test allumage spot", key="ig_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_ig = allumage.run(ig_days, ig_n, lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
+            bar.empty()
+        if st.session_state.get("res_ig"):
+            st.code(allumage.text(st.session_state.res_ig), language=None)
 
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
