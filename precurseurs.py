@@ -133,18 +133,40 @@ def _asof(s, t):
     return float(x.iat[-1]) if len(x) else np.nan
 
 
+START_FRAC = 0.10      # départ = 1re clôture qui a fait 10 % du chemin du plus bas au sommet (pas le plus bas lui-même)
+
+
+def start_bar(df, i, j):
+    """Bougie du départ réel : le prix peut traîner des heures au plus bas avant de partir."""
+    lo, hi = df.low.iat[i], df.high.iat[j]
+    c = df.close.to_numpy()[i:j + 1]
+    w = np.flatnonzero(c >= lo + START_FRAC * (hi - lo))
+    return i + (w[0] if len(w) else 0)
+
+
+def _relevant(nw, sym, name):
+    """Garde les titres qui parlent vraiment de la crypto : son nom, ou son ticker en majuscules (3 lettres et plus)."""
+    if not len(nw): return nw
+    pats = [re.escape(name.lower())] if name else []
+    m = nw.titre.str.lower().str.contains("|".join(rf"\b{p}\b" for p in pats)) if pats else pd.Series(False, index=nw.index)
+    if len(sym) >= 3: m |= nw.titre.str.contains(rf"\b{re.escape(sym)}\b")
+    return nw[m]
+
+
 def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
-    """Qui a lancé la hausse, et pourquoi : achats spot ou futures au DÉPART (heure du plus bas + l'heure suivante),
+    """Qui a lancé la hausse, et pourquoi : achats spot ou futures au DÉPART (t_low = bougie du départ réel, voir start_bar :
+    son heure et l'heure d'avant),
     levier ajouté, squeeze de shorts, Corée, actualité avant le départ. Données horaires Binance / OKX / Gate / Upbit."""
     import positions
     if D is None: D = positions.fetch(sym)[0]
     if nw is None:
         try:
             import news
-            nw = news.news(sym, days=3)[0]
+            name = news.coin_name(sym)
+            nw = _relevant(news.news(sym, name, days=3)[0], sym, name)
         except Exception:
             nw = pd.DataFrame(columns=["date", "titre", "source"])
-    h0 = t_low.floor("1h"); h1 = h0 + pd.Timedelta(hours=1); hT = t_high.floor("1h")
+    h0 = t_low.floor("1h") - pd.Timedelta(hours=1); h1 = h0 + pd.Timedelta(hours=1); hT = t_high.floor("1h")
     M = {"départ": h0}
     N = positions.nets(D)
     for lab, n in N.items():
@@ -195,7 +217,8 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
             why.append("futures au départ"); m = "le départ vient des FUTURES : des traders à levier"
         else:
             m = "les vendeurs au marché dominaient au départ : ce sont des ordres d'achat posés (limites) qui ont absorbé, pas des acheteurs pressés"
-        L.append(f"🚀 Départ ({t(h0)} → {t(h1 + pd.Timedelta(hours=1))}) : achats nets spot {k(ns0)} · futures {k(nf0)} → {m}")
+        L.append(f"🚀 Départ réel {t(t_low)} (le prix décolle du plus bas) · achats nets de {t(h0)} à {t(h1 + pd.Timedelta(hours=1))} : "
+                 f"spot {k(ns0)} · futures {k(nf0)} → {m}")
     pu = M.get("part Upbit %", np.nan)
     if np.isfinite(pu) and pu >= KR_SHARE:
         why.append("Corée (Upbit)"); L.append(f"🇰🇷 Upbit = {pu:.0f} % du volume spot au départ : la Corée a lancé ou porté le mouvement.")
@@ -258,7 +281,7 @@ def run(syms, tf="5m", with_flows=True, progress=None):
         cz = None
         if with_flows and s != "BTC":
             try:
-                cz = cause(s, df.index[i], df.index[j], g, bb)
+                cz = cause(s, df.index[start_bar(df, i, j)], df.index[j], g, bb)
             except Exception as e:                       # une source qui ne répond pas ne doit pas tout bloquer
                 cz = {"texte": [f"CAUSE PROBABLE : données indisponibles ({type(e).__name__})"], "M": {}}
         out.append({"cause": cz, "fiab": rel_, "base": base, "X %": X, "crypto": s, "prix": price, "bas": lo, "t bas": df.index[i], "haut": hi, "t haut": df.index[j], "hausse %": g,

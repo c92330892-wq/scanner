@@ -33,7 +33,7 @@ NAMES = {"AERO": "Aerodrome", "S": "Sonic", "ME": "Magic Eden", "MOVE": "Movemen
          "SUN": "Sun Token", "JOE": "Trader Joe", "DOG": "Dog Go to the Moon", "BOME": "Book of Meme", "IO": "io.net",
          "HOME": "Defi App", "INIT": "Initia", "SENT": "Sentient", "TREE": "Treehouse", "NIL": "Nillion", "FF": "Falcon Finance",
          "ZK": "ZKsync", "TIA": "Celestia", "HYPE": "Hyperliquid", "APE": "ApeCoin", "NEAR": "NEAR Protocol", "OP": "Optimism",
-         "ARB": "Arbitrum", "SAGA": "Saga", "EDEN": "OpenEden", "PORTAL": "Portal", "WIN": "WINkLink", "CAKE": "PancakeSwap"}
+         "ARB": "Arbitrum", "SAGA": "Saga", "EDEN": "OpenEden", "AT": "APRO", "PORTAL": "Portal", "WIN": "WINkLink", "CAKE": "PancakeSwap"}
 CONTEXT = "(crypto OR token OR blockchain OR coin OR DeFi)"
 
 
