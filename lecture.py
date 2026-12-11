@@ -16,7 +16,9 @@ def positions_pros_cons(R, rising=True):
         elif f > 0.03: cons.append(f"funding élevé ({f:+.3f} %)")
     dp, doi = R.get("prix 4h"), R.get("OI 4h")
     if dp is not None and doi is not None and abs(doi) >= 1:
-        if dp > 0 and doi > 0: pros.append("hausse avec nouveaux acheteurs à levier (open interest en hausse)")
+        if dp > 0 and doi > 0 and crowd >= 1.5:     # la foule est déjà longue : encore plus de longs = plus de monde à liquider
+            cons.append(f"hausse portée par encore plus de longs à levier alors que la foule est déjà longue (L/S {crowd:.2f})")
+        elif dp > 0 and doi > 0: pros.append("hausse avec nouveaux acheteurs à levier (open interest en hausse)")
         elif dp > 0 and doi < 0: cons.append("hausse = rachat de shorts (fragile)")
         elif dp < 0 and doi > 0: pros.append("nouveaux shorts sous le prix : carburant de squeeze") if rising else cons.append("nouveaux shorts")
     p1, o1 = R.get("prix 1h"), R.get("OI 1h")
