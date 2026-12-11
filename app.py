@@ -265,6 +265,13 @@ with tab5:
             else:
                 (R_, src_, t0_), miss_ = perf.by_cap(mk_n, progress=prog), []
             st.session_state.res_mk = dict(mode=mk_mode, R=R_, miss=miss_, src=src_, t0=t0_)
+            # 🔍 « Qu'est-ce qui annonçait la hausse ? » : prérempli avec les cryptos qui sortent du lot (les mêmes que la liste affichée)
+            SO_ = perf.standouts(R_) if len(R_) else pd.DataFrame()
+            if len(SO_):
+                st.session_state.pr_l = " ".join(dict.fromkeys(SO_.crypto.head(8)))
+                st.session_state.pr_auto = len(SO_.head(8))
+            else:
+                st.session_state.pr_auto = 0       # rien ne sort du lot : la liste reste telle quelle
         except Exception as e:
             st.error(str(e)); st.session_state.res_mk = None
         bar.empty()
@@ -329,8 +336,12 @@ with tab5:
                    "et les flux (spot, futures, Corée) avant, au plus bas, après et au sommet. Le bilan dit quels signaux arrivent tôt "
                    "chez le plus de cryptos.")
         pc1, pc2 = st.columns([3, 1])
-        pr_l = pc1.text_input("Cryptos", value=precurseurs.DEFAULT, key="pr_l")
+        st.session_state.setdefault("pr_l", precurseurs.DEFAULT)
+        pr_l = pc1.text_input("Cryptos", key="pr_l")
         pr_tf = pc2.selectbox("Unité", ["5m", "15m"], index=0, format_func=TFN.get, key="pr_tf")
+        if st.session_state.get("pr_auto"):
+            st.caption(f"🚀 Rempli automatiquement avec les {st.session_state.pr_auto} cryptos qui sortent du lot (au dernier 🔄 Classer). "
+                       "Tu peux en ajouter ou en retirer.")
         pr_fl = st.checkbox("Avec les flux futures / Corée (plus lent)", value=True, key="pr_fl")
         if st.button("🔍 Chercher les signaux", key="pr_go", width="stretch"):
             bar = st.progress(0.0, "Démarrage…")
