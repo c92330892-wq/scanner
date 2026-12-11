@@ -47,6 +47,9 @@ def coin_name(sym):
     return c[0]["name"] if c else None
 
 
+LISTING = r"\blist(?:s|ing|ed)\b|\b(?:will|to) list\b|cotation|coinbase adds"
+
+
 def news(sym, name=None, days=7):
     """DataFrame date/titre/source/lien/ton + résumé (score, unlock, listing)."""
     name = NAMES.get(sym.upper(), name)
@@ -84,7 +87,14 @@ def news(sym, name=None, days=7):
                "n": len(df)}
     # titre de l'article le plus récent pour chaque alerte, pour juger soi-même s'il concerne bien la crypto
     for key, m in (("unlock", low.str.contains(UNLOCK)),
-                   ("listing", low.str.contains(r"\blist(?:s|ing|ed)\b|cotation|coinbase adds") & ~low.str.contains("delist")),
+                   ("listing", low.str.contains(LISTING) & ~low.str.contains("delist")),
                    ("hack", low.str.contains(r"\bhack|exploit|piratage") & (age <= 72))):
         summary[key] = df.titre[m].iloc[0] if m.any() else False
+    # listing : ne compte comme bonne nouvelle que s'il est récent (≤ 48 h) et que le titre ne raconte pas déjà la hausse
+    # (« +110 % en une semaine grâce au listing » = déjà dans le prix)
+    if summary["listing"]:
+        m = low.str.contains(LISTING) & ~low.str.contains("delist")
+        fresh = m & (age <= 48) & ~low.str.contains(r"\d+(?:[.,]\d+)? ?%")
+        summary["listing"] = df.titre[fresh].iloc[0] if fresh.any() else False
+        summary["listing_old"] = df.titre[m].iloc[0] if not fresh.any() else False
     return df, summary
