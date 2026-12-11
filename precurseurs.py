@@ -154,7 +154,7 @@ def _relevant(nw, sym, name):
 
 
 # pages de cours ou de pronostic (« Price Today », « Price Prediction »…) : ce ne sont pas des nouvelles
-NOISE = r"\bprice (?:today|prediction|predictions|analysis|forecast|chart|update)\b|\blive \w+ price\b|\bprice in (?:usd|eur)\b|\bhow to buy\b|\bshould you buy\b"
+NOISE = r"\bprice (?:today|prediction|predictions|analysis|forecast|chart|update)\b|\blive \w+ price\b|\bprice in (?:usd|eur)\b|\bhow to buy\b|\bshould you buy\b|\bconvert(?:er)?\b|'s insights\b"
 NOISE += (r"|\bgainers?\b|\blosers?\b|\bposts? a [+-]?\d|\bprix d[ue'’]|\baujourd|\bprévision|\b(?:monte|grimpe|bondit|chute) de [+-]?\d"
           r"|\b(?:rises?|rising|jumps?|surges?|soars?|climbs?|gains?) (?:by )?[+-]?\d+(?:[.,]\d+)? ?%(?!.*\blist)")   # simples comptes rendus du cours
 
@@ -236,7 +236,8 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
         why.append("Corée (Upbit)"); L.append(f"🇰🇷 Upbit = {pu:.0f} % du volume spot au départ : la Corée a lancé ou porté le mouvement.")
     doi = M["OI %"]
     if np.isfinite(doi):
-        if doi > 50: why.append("levier"); L.append(f"📈 Open interest {doi:+.0f} % pendant la hausse : beaucoup de levier ajouté (nouveaux longs).")
+        if doi > 500: why.append("levier"); L.append(f"📈 Open interest ×{doi / 100 + 1:.0f} pendant la hausse : il partait de presque rien (futures récents ou vides), le levier est arrivé avec la hausse.")
+        elif doi > 50: why.append("levier"); L.append(f"📈 Open interest {doi:+.0f} % pendant la hausse : beaucoup de levier ajouté (nouveaux longs).")
         elif doi < -10: why.append("rachat de shorts"); L.append(f"🔁 Open interest {doi:+.0f} % : des shorts se ferment (rachat forcé).")
         elif doi >= 10: L.append(f"⚪ Open interest {doi:+.0f} % : un peu de levier ajouté, pas assez pour expliquer la hausse.")
         else: L.append(f"⚪ Open interest {doi:+.0f} % : peu de levier en plus.")
