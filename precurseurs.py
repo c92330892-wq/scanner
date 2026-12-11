@@ -67,6 +67,37 @@ def firings(df, btc, a, b, bar_min=5):
     return sorted(out, key=lambda x: x[1])
 
 
+def rules_check(df, btc, a, b, bar_min=5):
+    """Tes 2 règles retenues entre les bougies a et b (M5 uniquement) : déclenchées ? sinon, à chaque passage du RSI sous 35,
+    quelle condition manquait. Heures = heure d'OUVERTURE de la bougie, comme sur TradingView."""
+    import combos
+    if bar_min != 5 or btc is None: return []
+    p = combos.params(combos.RULES_TF, combos.RULES_STOP); a = max(a, 0)
+    C, have = combos.features(df, btc, p)
+    tv = lambda k: df.index[k].tz_convert(TZ).strftime("%d/%m %H:%M")
+    out = []
+    for n_, r in enumerate(combos.RULES, 1):
+        m = np.flatnonzero(combos._rule_mask(C, r)[a:b + 1])
+        if len(m): out.append(f"🎯 règle {n_} ({' + '.join(r)}) déclenchée : bougie {tv(a + m[0])}" + (f" (+ {len(m) - 1} autres)" if len(m) > 1 else ""))
+    if out: return out
+    cl, vol = df.close.to_numpy(), df.volume.to_numpy(); D1, H4 = p["D1"], p["H4"]
+    bc = btc.close.reindex(df.index).ffill().to_numpy()
+    vmed = pd.Series(vol).shift(1).rolling(50).median().to_numpy()
+    rs = df.RSI.to_numpy()
+    low = np.flatnonzero((rs[a:b + 1] < 35) & ~np.r_[False, rs[a:b] < 35]) + a      # 1re bougie de chaque passage sous 35
+    if not len(low): return ["Tes 2 règles : jamais déclenchées, le RSI M5 n'est jamais passé sous 35 sur cette période."]
+    out.append("Tes 2 règles : jamais déclenchées. À chaque passage du RSI M5 sous 35, ce qui manquait :")
+    for k in low[:6]:
+        f24 = ((cl[k] / cl[k - D1] - 1) - (bc[k] / bc[k - D1] - 1)) * 100 if k >= D1 else np.nan
+        b4 = (bc[k] / bc[k - H4] - 1) * 100 if k >= H4 else np.nan
+        vx = vol[k] / vmed[k] if vmed[k] else np.nan
+        miss = []
+        if not f24 >= 5: miss.append(f"force vs BTC 24 h {f24:+.1f} pts (il faut ≥ +5)")
+        if not vx >= 3 and not b4 < -1: miss.append(f"volume ×{vx:.1f} (il faut ×3) ET BTC 4 h {b4:+.1f} % (il faut < −1 %)")
+        out.append(f"   bougie {tv(k)} · RSI {rs[k]:.0f} · " + (" · ".join(miss) if miss else "tout y était (données manquantes ?)"))
+    return out
+
+
 def events(df, btc, i, j, bar_min=5):
     """Premier allumage de chaque signal entre 3 h avant le plus bas et le sommet."""
     seen, out = set(), []
@@ -300,7 +331,11 @@ def run(syms, tf="5m", with_flows=True, progress=None):
                 cz = cause(s, df.index[start_bar(df, i, j)], df.index[j], g, bb)
             except Exception as e:                       # une source qui ne répond pas ne doit pas tout bloquer
                 cz = {"texte": [f"CAUSE PROBABLE : données indisponibles ({type(e).__name__})"], "M": {}}
-        out.append({"cause": cz, "fiab": rel_, "base": base, "X %": X, "crypto": s, "prix": price, "bas": lo, "t bas": df.index[i], "haut": hi, "t haut": df.index[j], "hausse %": g,
+        try:
+            rk = rules_check(df, None if s == "BTC" else btc, i - BEFORE_H * 60 // bar_min, j, bar_min)
+        except Exception:
+            rk = []
+        out.append({"règles": rk, "cause": cz, "fiab": rel_, "base": base, "X %": X, "crypto": s, "prix": price, "bas": lo, "t bas": df.index[i], "haut": hi, "t haut": df.index[j], "hausse %": g,
                     "depuis le sommet %": (price / hi - 1) * 100, "BTC pendant %": bb, "signaux": pd.DataFrame(ev),
                     "alertes": pd.DataFrame(wn), "flux": pd.DataFrame(snap).T if snap else None, "tf": tf})
     say(1.0, "Terminé")
@@ -372,6 +407,7 @@ def text(R):
                             "prix déjà au-dessus du sommet de cette hausse (signal suivi d'une baisse)" if hr_ < 0 else f"reste {hr_:.0f} %"))
         else:
             L.append("  Aucun signal avant le sommet.")
+        L += ["  " + x for x in r.get("règles", [])]
         if len(r["alertes"]):
             L.append("  Après le sommet (minutes par rapport au sommet · baisse depuis le sommet) :")
             for _, e in r["alertes"].iterrows():
