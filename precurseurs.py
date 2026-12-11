@@ -308,14 +308,15 @@ def run(syms, tf="5m", with_flows=True, progress=None):
 
 
 def summary(R):
-    """Pour chaque signal : chez combien de cryptos il est apparu tôt (avant le bas ou avec ≥ 75 % de la hausse restante)."""
+    """Pour chaque signal : chez combien de cryptos il est apparu tôt (≥ 75 % de la hausse restante)."""
     rows = {}
     ok = [r for r in R if "erreur" not in r]
     for r in ok:
         for _, e in r["signaux"].iterrows():
             x = rows.setdefault(e.signal, {"signal": e.signal, "présent": 0, "tôt": 0, "restant": []})
-            x["présent"] += 1; x["restant"].append(e["hausse restante %"])
-            if e["minutes vs bas"] <= 0 or e["hausse restante %"] >= 75: x["tôt"] += 1
+            # restant borné à 0–100 % : un signal pris au-dessus du sommet n'a rien laissé, un signal sous le bas a tout laissé
+            x["présent"] += 1; x["restant"].append(float(np.clip(e["hausse restante %"], 0, 100)))
+            if e["hausse restante %"] >= 75: x["tôt"] += 1
     if not rows: return pd.DataFrame()
     t = pd.DataFrame(rows.values())
     t["hausse restante médiane %"] = t.pop("restant").map(np.nanmedian)
@@ -358,14 +359,17 @@ def text(R):
                  + (f" · BTC pendant ce temps {r['BTC pendant %']:+.1f} %" if r["BTC pendant %"] is not None else "")
                  + (" · maintenant au sommet" if abs(r['depuis le sommet %']) < 0.05 else
                     f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet" if r['depuis le sommet %'] < 0
-                    else f" · maintenant {r['depuis le sommet %']:+.1f} % AU-DESSUS du sommet (la hausse continue)"))
+                    else f" · maintenant {r['depuis le sommet %']:+.1f} % AU-DESSUS du sommet (la hausse continue)")
+                 + (" · ⚠️ pas de vraie hausse sur la période (< 3 %) : la crypto a surtout baissé ou stagné" if r['hausse %'] < 3 else ""))
         if r.get("cause"):
             L += ["  " + x for x in r["cause"]["texte"]]
         if len(r["signaux"]):
             L.append("  Signaux avant / pendant la hausse (minutes par rapport au plus bas · % de la hausse qu'il restait) :")
             for _, e in r["signaux"].iterrows():
-                L.append(f"   {t(e.heure)} ({e['minutes vs bas']:+.0f} min) {e.signal} · prix {e.prix:.6g} · " + (f"reste {e['hausse restante %']:.0f} %" if e['hausse restante %'] <= 100 else
-                                                                                        "prix encore sous le bas : hausse pas commencée"))
+                hr_ = e['hausse restante %']
+                L.append(f"   {t(e.heure)} ({e['minutes vs bas']:+.0f} min) {e.signal} · prix {e.prix:.6g} · "
+                         + ("prix encore sous le bas : hausse pas commencée" if hr_ > 100 else
+                            "prix déjà au-dessus du sommet de cette hausse (signal suivi d'une baisse)" if hr_ < 0 else f"reste {hr_:.0f} %"))
         else:
             L.append("  Aucun signal avant le sommet.")
         if len(r["alertes"]):
@@ -389,7 +393,7 @@ def text(R):
             L.append(f"  {x['fiable ?']} {x.signal} : {x['hausses']}/{x['allumé']} = {x['réussite %']:.0f} % (hasard {x['hasard %']:.0f} %)")
     S = summary(R)
     if len(S):
-        L.append("\nBILAN : signal apparu tôt (avant le bas ou avec ≥ 75 % de la hausse encore à faire) chez combien de cryptos")
+        L.append("\nBILAN : signal apparu tôt (avec ≥ 75 % de la hausse encore à faire) chez combien de cryptos")
         for _, x in S.iterrows():
             L.append(f"  {x.signal} : tôt {x['tôt']}/{x.sur} · présent {x['présent']}/{x.sur} · hausse restante médiane {x['hausse restante médiane %']:.0f} %")
     return "\n".join(L).strip()
