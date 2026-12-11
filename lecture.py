@@ -17,7 +17,9 @@ def positions_pros_cons(R, rising=True):
     dp, doi = R.get("prix 4h"), R.get("OI 4h")
     if dp is not None and doi is not None and abs(doi) >= 1:
         if dp > 0 and doi > 0 and crowd >= 1.5:     # la foule est déjà longue : encore plus de longs = plus de monde à liquider
-            cons.append(f"hausse portée par encore plus de longs à levier alors que la foule est déjà longue (L/S {crowd:.2f})")
+            bf = [i for i, x in enumerate(cons) if x.startswith("bras de fer")]
+            if bf: cons[bf[0]] += f" ; et elle en rajoute (open interest {doi:+.1f} % en 4 h)"      # même fait : compté une seule fois
+            else: cons.append(f"hausse portée par encore plus de longs à levier alors que la foule est déjà longue (L/S {crowd:.2f})")
         elif dp > 0 and doi > 0: pros.append("hausse avec nouveaux acheteurs à levier (open interest en hausse)")
         elif dp > 0 and doi < 0: cons.append("hausse = rachat de shorts (fragile)")
         elif dp < 0 and doi > 0: pros.append("nouveaux shorts sous le prix : carburant de squeeze") if rising else cons.append("nouveaux shorts")
@@ -37,7 +39,7 @@ def positions_pros_cons(R, rising=True):
             elif pk4 - pk > 0.7: cons.append(f"la demande coréenne retombe (prime {pk4:+.1f} → {pk:+.1f} %)")
     for lab in ("comptes Binance", "comptes OKX"):
         v, v0 = R.get(f"L/S {lab}"), R.get(f"L/S {lab} 24h avant")
-        if v is not None and v0 and v > 1.5 and v > v0 * 1.2:
+        if v is not None and v0 and v > 1.5 and v > v0 * 1.2 and not any(("L/S" in x) for x in cons):     # foule déjà comptée
             cons.append(f"petits traders très acheteurs (L/S {lab} {v0:.2f} → {v:.2f})"); break
     return pros, cons
 
