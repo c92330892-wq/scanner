@@ -894,10 +894,35 @@ def _exits_text(x, st):
     return L
 
 
+HOUR_SLOTS = [(0, 3), (3, 6), (6, 9), (9, 12), (12, 15), (15, 18), (18, 21), (21, 24)]
+
+
+def _hours_text(x, Bh, p_min, st):
+    """8) Heure d'entrée (Paris, clôture de la bougie du signal) : combien de signaux et quel résultat par tranche de 3 h,
+    face au hasard AUX MÊMES HEURES (le marché bouge plus à certaines heures, le hasard aussi)."""
+    if not len(x): return []
+    hx = (x.t + pd.Timedelta(minutes=p_min)).dt.tz_convert("Europe/Paris")
+    hb = (Bh.t + pd.Timedelta(minutes=p_min)).dt.tz_convert("Europe/Paris") if len(Bh) else None
+    out = ["  8) Heure d'entrée (heure de Paris) : quand y a-t-il le plus de signaux, et lesquels gagnent ? "
+           "(hasard = entrées au hasard aux mêmes heures)"]
+    for a, b in HOUR_SLOTS:
+        m = (hx.dt.hour >= a) & (hx.dt.hour < b)
+        bm = Bh.R.to_numpy()[((hb.dt.hour >= a) & (hb.dt.hour < b)).to_numpy()] if hb is not None else np.array([])
+        hz = f"{bm.mean() * 10:+.2f} €" if len(bm) else "–"
+        out.append(f"     {a:02d} h – {b:02d} h ({m.mean() * 100:.0f} % des signaux, hasard {hz}) : {st(x[m.to_numpy()])}")
+    we = (hx.dt.dayofweek >= 5).to_numpy()
+    bwe = (hb.dt.dayofweek >= 5).to_numpy() if hb is not None else np.zeros(0, bool)
+    for lab, m, bm in (("semaine (lun → ven)", ~we, ~bwe), ("week-end", we, bwe)):
+        bb = Bh.R.to_numpy()[bm] if len(bm) else np.array([])
+        out.append(f"     {lab} ({m.mean() * 100:.0f} % des signaux, hasard {bb.mean() * 10 if len(bb) else np.nan:+.2f} €) : "
+                   f"{st(x[m])}")
+    return out
+
+
 def longtest_extra(L):
     """Deux vérifications sur la période jamais vue (avant le choix), sans meme coins (comme 🔎 Candidats) :
     1. « effet d'annonce / sell the news » : force très forte, hausse faite d'un seul pic, prix déjà loin sous le plus haut 24 h ;
-    2. ta méthode EMA : position vs EMA à l'entrée, entrée confirmée (clôture au-dessus de l'EMA20), sortie EMA."""
+    2. ta méthode EMA : position vs EMA à l'entrée, entrée confirmée (clôture au-dessus de l'EMA20), sortie EMA ; … 8. heure d'entrée."""
     if not L: return "Pas de détail (pas de données BTC)."
     E, B = L["E"], L["B"]
     if not len(E) or "f24" not in E: return "Pas de détail (relance le test long)."
@@ -908,7 +933,8 @@ def longtest_extra(L):
         recent = (E.t - pt) <= pd.Timedelta(hours=24)
         E = E.assign(prev=np.select([pt > E.t, (pw == -1) & recent, (pw == 1) & recent], ["ouvert", "stop", "objectif"], "première"))
     E = E[(_period(E.t) == "avant") & ~E.meme].assign(ep=lambda d: d.t.dt.floor(EP))
-    base = B[(_period(B.t) == "avant") & ~B.meme].R.to_numpy()
+    Bh = B[(_period(B.t) == "avant") & ~B.meme]
+    base = Bh.R.to_numpy()
     hz = base.mean() * 10 if len(base) else np.nan
 
     def st(x, col="R"):
@@ -990,5 +1016,6 @@ def longtest_extra(L):
             for lab, m in (("acheteurs dominent (≥ 55 % d'achats)", bs >= 55), ("équilibré (45 à 55 %)", (bs >= 45) & (bs < 55)),
                            ("vendeurs dominent (< 45 % d'achats)", bs < 45), ("sans données acheteurs / vendeurs", bs.isna())):
                 if m.any(): out.append(f"     {lab} ({m.mean() * 100:.0f} % des trades) : {st(x[m])}")
+        out += _hours_text(x, Bh, p_min, st)
         out.append("")
     return "\n".join(out)
