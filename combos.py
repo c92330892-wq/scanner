@@ -303,24 +303,7 @@ assert all(n in GROUP for r in RULES for n in r)
 assert all(len({GROUP[n] for n in r}) == len(r) for r in RULES)
 
 
-# ---------------- TEST FORCE ≥ +4 (11/12, après LTC raté à +4,3 pts) : dans le 📅 test long seulement ----------------
-# Ces variantes ne servent PAS au scanner. « +4 à +5 seulement » = les trades EN PLUS qu'on gagnerait en baissant le seuil.
-F4 = "plus fort que BTC 24 h (≥ +4)"; F45 = "force +4 à +5 seulement"
-F4_RULES = [
-    ("force ≥ +4", (F4, "RSI < 35", "volume ×3")),
-    ("force ≥ +4", (F4, "BTC en baisse 4 h", "RSI < 35")),
-    ("+4 à +5 seulement", (F45, "RSI < 35", "volume ×3")),
-    ("+4 à +5 seulement", (F45, "BTC en baisse 4 h", "RSI < 35")),
-]
-
-
-def force_features(df, btc, p):
-    """Force vs BTC sur 24 h avec un seuil à +4 points (même calcul que « plus fort que BTC 24 h »)."""
-    cl = df.close.to_numpy(); b = btc.close.reindex(df.index).ffill().to_numpy(); D1 = p["D1"]
-    ret = lambda a: np.r_[np.full(D1, np.nan), a[D1:] / a[:-D1] - 1] * 100
-    f = ret(cl) - ret(b)
-    with np.errstate(invalid="ignore"):
-        return {F4: f >= 4, F45: (f >= 4) & (f < 5)}
+# Force vs BTC 24 h ≥ +4 au lieu de +5, testé le 11/12 sur un an : trades ajoutés +0,11 € (règle 1) et −0,70 € (règle 2) → on garde +5.
 
 
 def _rule_mask(C, r):
@@ -761,7 +744,7 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
     import data
     say = progress or (lambda *a: None)
     p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
-    rules = [("retenue", r) for r in RULES] + F4_RULES
+    rules = [("retenue", r) for r in RULES]
     U, src = data.universe_for(top_n, only)
     syms = [s for s in U.crypto.tolist() if s != "BTC"]
     warm = 7 * D1 + 300; n = days * D1 + warm + H
@@ -783,7 +766,6 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
             h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
             X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
             C, have = features(df, btc, p)
-            C = {**C, **force_features(df, btc, p)}
             ok = (np.arange(len(df)) >= warm) & (df.index >= start)
             cover["n"] += 1; cover["spot"] += have["spot"][ok].mean() > 0.5
             bc = btc.close.reindex(df.index).ffill().to_numpy()
@@ -859,12 +841,7 @@ def longtest_text(L, T):
           f"Données : achats spot sur ≥ la moitié de la période pour {c['spot']}/{c['n']} cryptos. "
           "Attention : les cryptos testées sont celles du top ACTUEL (celles qui ont disparu ne sont pas dedans).",
           f"Meme coins ({L.get('meme_src', '?')}) dans le test : {', '.join(L.get('memes', [])) or 'aucun'}.", ""]
-    hdr = False
     for _, r in T.iterrows():
-        if r["série"] != "retenue" and not hdr:
-            hdr = True
-            L_ += ["", "TEST seuil de force à +4 points au lieu de +5 (même règles sinon). Toute l'année compte comme « jamais vu ». "
-                   "« +4 à +5 seulement » = les trades qu'on AJOUTERAIT : s'ils perdent ou font comme le hasard, on garde +5.", ""]
         if "épisodes avant" not in r or pd.isna(r.get("épisodes avant")):
             L_.append(f"[{r['série']}] {r['règle']} : {r['verdict']}"); continue
         if not r["trades avant"] and not r["n choix"] and not r["n après"]:
