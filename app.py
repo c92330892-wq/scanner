@@ -140,12 +140,11 @@ with tab1:
                                            "allumée": CL_["allumée"].dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M"),
                                            "entrée": CL_["entrée"].map(fp), "objectif": CL_.objectif.map(fp), "stop": CL_.stop.map(fp),
                                            "prix": CL_.prix.map(fp), "vs BTC 24 h": CL_["vs BTC 24 h"].map("{:+.1f}".format),
-                                           "FVG": [f"⚠️ {f_} · vendre vers {fp(b_ * combos.FVG_BELOW)}" if f_ else "–"
-                                                   for f_, b_ in zip(CL_["FVG"], CL_["bas FVG"])],
+                                           "FVG": [f"⚠️ {f_} · passe ton tour" if f_ else "–" for f_ in CL_["FVG"]],
                                            "règle": CL_["règle"]}), hide_index=True, width="stretch")
                 if CL_["FVG"].astype(bool).any():
                     st.caption("⚠️ FVG : l'objectif tombe dans un gros trou baissier pas encore comblé (5 min et/ou 15 min). Sur un an, "
-                               "l'objectif y est atteint ~2 fois moins souvent : vends juste sous le bas du trou (prix indiqué) ou passe ton tour.")
+                               "l'objectif y est atteint bien moins souvent (~28 % contre 34 %), et vendre sous le trou ne sauve pas le trade : passe ton tour.")
                 if CL_.attrs.get("market_drop"):
                     st.caption(f"⚠️ Signal de marché : {CL_.attrs['market_drop']} cryptos écartées (allumées toutes à la même bougie parce "
                                "que BTC a bougé). Seules celles plus fortes que BTC restent. Elles forment un seul pari sur BTC : "

@@ -486,8 +486,7 @@ def live_text(T, fmt=lambda v: f"{v:.6g}"):
                       f"entrée {fmt(r['entrée'])} · objectif {fmt(r.objectif)} (+{r['objectif %']:.1f} %) · stop {fmt(r.stop)} "
                       f"(−{r['objectif %'] / 2:.1f} %) · prix {fmt(r.prix)} ({r['écart %']:+.1f} %) · vs BTC 24 h {r['vs BTC 24 h']:+.1f} pts"
                       + (" · ⚠️ allumée avec le marché" if r["marché"] else "")
-                      + (f" · ⚠️ objectif dans un gros FVG {r['FVG']} (bas {fmt(r['bas FVG'])}) : vente limite juste en dessous, "
-                         f"vers {fmt(r['bas FVG'] * FVG_BELOW)}" if r.get("FVG") else ""))
+                      + (f" · ⚠️ objectif dans un gros FVG {r['FVG']} (bas {fmt(r['bas FVG'])}) : passe ton tour" if r.get("FVG") else ""))
     L = [f"Candidats {now} (2 règles retenues, M5, stop large) : {a.get('total', len(T))} signaux sur {FOLLOW_H} h"
          + (f", dont {a['market_drop']} écartés (signal de marché, pas plus forts que BTC)" if a.get("market_drop") else "")
          + (f" · {a['hidden']} non affichés (déjà terminés : objectif ou stop)" if a.get("hidden") else "") + "."
