@@ -609,6 +609,54 @@ def _exit_grid(df, X, k, H, p):
     return out
 
 
+# ---------------- objectif dans un FVG ? (11/12) ----------------
+# FVG baissier (le prix est descendu en laissant un trou) AU-DESSUS du prix : bas de la bougie i-2 > haut de la bougie i.
+# « Non comblé » : depuis sa formation, aucun haut n'a atteint le haut du trou (s'il est entamé, on garde la partie restante).
+# « Gros » : trou ≥ 1 ATR (14) de SA propre unité (5 min ou 15 min) ; « très gros » : ≥ 2 ATR. Formé dans les 48 h avant l'entrée.
+FVG_LOOK_H = 48
+FVG_SIZES = (1.0, 2.0)
+
+
+def _fvg_bear(hi, lo, A):
+    """Indices i des FVG baissiers (bougie i close), bas et haut du trou, taille en ATR de l'unité."""
+    i = np.flatnonzero(lo[:-2] > hi[2:]) + 2
+    bot, top = hi[i], lo[i - 2]
+    return i, bot, top, (top - bot) / A[i]
+
+
+def _in_fvg(hi, i, bot, top, size, j, look, T, m):
+    """T (prix objectif) dans un FVG baissier non comblé, formé dans les `look` bougies jusqu'à j (inclus), taille ≥ m ATR ?"""
+    sel = (i <= j) & (i > j - look) & (size >= m) & (top > T) & (bot <= T)
+    for q in np.flatnonzero(sel):
+        mh = hi[i[q] + 1:j + 1].max() if j > i[q] else -np.inf          # plus haut atteint depuis le trou, jusqu'à l'entrée
+        if mh < top[q] and max(bot[q], mh) <= T: return True             # pas comblé, et l'objectif est dans la partie restante
+    return False
+
+
+def _fvg_target(df, X, k, p):
+    """Pour chaque entrée k (clôture de la bougie M5 k) : l'objectif +X % tombe-t-il dans un gros FVG baissier non comblé
+    en 5 min, en 15 min ? Uniquement avec les bougies terminées à l'entrée."""
+    hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
+    A5 = df.ATR.to_numpy()
+    # bougies 15 min (heure d'ouverture), avec seulement les bougies 5 min présentes
+    g = df[["open", "high", "low", "close"]].resample("15min", label="left", closed="left")
+    d15 = pd.DataFrame({"open": g.open.first(), "high": g.high.max(), "low": g.low.min(), "close": g.close.last()}).dropna()
+    h15, l15 = d15.high.to_numpy(), d15.low.to_numpy()
+    A15 = setups.atr(d15).to_numpy()
+    F5, F15 = _fvg_bear(hi, lo, A5), _fvg_bear(h15, l15, A15)
+    # dernière bougie 15 min TERMINÉE à la clôture de la bougie 5 min k : ouverture + 15 min ≤ ouverture(k) + 5 min
+    t_close = df.index + pd.Timedelta(minutes=p["bar"])
+    last15 = np.searchsorted(d15.index + pd.Timedelta(minutes=15), t_close, side="right") - 1
+    L5, L15 = FVG_LOOK_H * p["H1"], FVG_LOOK_H * 4
+    out = {f"fvg{u}_{m:g}": np.full(len(k), np.nan) for u in (5, 15) for m in FVG_SIZES}
+    for n_, j in enumerate(k):
+        T = cl[j] * (1 + X[j] / 100); j15 = last15[j]
+        for m in FVG_SIZES:
+            out[f"fvg5_{m:g}"][n_] = _in_fvg(hi, *F5, j, L5, T, m)
+            out[f"fvg15_{m:g}"][n_] = _in_fvg(h15, *F15, j15, L15, T, m) if j15 >= 2 else np.nan
+    return out
+
+
 CONF_WAIT = 24          # entrée « confirmée » : 1re clôture au-dessus de l'EMA20 dans les 2 h qui suivent le signal
 
 
@@ -685,7 +733,7 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                     if GROUP.get(c) in DATA: av &= have[DATA[GROUP[c]]]
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
                 k, R, W, OUT = outcome_at(df, X, e, H, with_exit=True)
-                more = {**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p)} if _v == "retenue" else {}   # détail : règles retenues seulement
+                more = {**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p), **_fvg_target(df, X, k, p)}
                 E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, "X": X[k],
                                        "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **more}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
@@ -879,5 +927,14 @@ def longtest_extra(L):
                            ("nouveau signal alors que le trade précédent est encore ouvert", "ouvert")):
                 out.append(f"     {lab} : {st(x[x.prev == k])}")
         if _gname(1.0, 0.5) in x: out += _exits_text(x, st)
+        if "fvg5_1" in x:
+            y = x.dropna(subset=["fvg5_1", "fvg15_1"])
+            a5, a15 = y.fvg5_1 == 1, y.fvg15_1 == 1
+            out.append(f"  6) L'objectif +X % tombe-t-il dans un gros FVG non comblé (trou laissé par une baisse, au-dessus du prix, "
+                       f"formé dans les {FVG_LOOK_H} h avant l'entrée ; gros = ≥ 1 ATR de son unité, très gros = ≥ 2 ATR) ?")
+            for lab, m in (("dans un gros FVG 5 min ET 15 min", a5 & a15), ("5 min seulement", a5 & ~a15),
+                           ("15 min seulement", ~a5 & a15), ("dans aucun gros FVG", ~a5 & ~a15),
+                           ("très gros FVG 5 min ET 15 min", (y.fvg5_2 == 1) & (y.fvg15_2 == 1))):
+                out.append(f"     {lab} ({m.mean() * 100:.0f} % des trades) : {st(y[m])}")
         out.append("")
     return "\n".join(out)
