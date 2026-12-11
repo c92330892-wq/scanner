@@ -155,6 +155,8 @@ def _relevant(nw, sym, name):
 
 # pages de cours ou de pronostic (« Price Today », « Price Prediction »…) : ce ne sont pas des nouvelles
 NOISE = r"\bprice (?:today|prediction|predictions|analysis|forecast|chart|update)\b|\blive \w+ price\b|\bprice in (?:usd|eur)\b|\bhow to buy\b|\bshould you buy\b"
+NOISE += (r"|\bgainers?\b|\blosers?\b|\bposts? a [+-]?\d|\bprix d[ue'’]|\baujourd|\bprévision|\b(?:monte|grimpe|bondit|chute) de [+-]?\d"
+          r"|\b(?:rises?|rising|jumps?|surges?|soars?|climbs?|gains?) (?:by )?[+-]?\d+(?:[.,]\d+)? ?%(?!.*\blist)")   # simples comptes rendus du cours
 
 
 def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
@@ -353,13 +355,15 @@ def text(R):
         if "erreur" in r: L.append(f"\n{r['crypto']} : {r['erreur']}"); continue
         L.append(f"\n{r['crypto']} · hausse {r['hausse %']:+.1f} % du {t(r['t bas'])} ({r['bas']:.6g}) au {t(r['t haut'])} ({r['haut']:.6g})"
                  + (f" · BTC pendant ce temps {r['BTC pendant %']:+.1f} %" if r["BTC pendant %"] is not None else "")
-                 + f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet")
+                 + (f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet" if r['depuis le sommet %'] <= 0
+                    else f" · maintenant {r['depuis le sommet %']:+.1f} % AU-DESSUS du sommet (la hausse continue)"))
         if r.get("cause"):
             L += ["  " + x for x in r["cause"]["texte"]]
         if len(r["signaux"]):
             L.append("  Signaux avant / pendant la hausse (minutes par rapport au plus bas · % de la hausse qu'il restait) :")
             for _, e in r["signaux"].iterrows():
-                L.append(f"   {t(e.heure)} ({e['minutes vs bas']:+.0f} min) {e.signal} · prix {e.prix:.6g} · reste {e['hausse restante %']:.0f} %")
+                L.append(f"   {t(e.heure)} ({e['minutes vs bas']:+.0f} min) {e.signal} · prix {e.prix:.6g} · " + (f"reste {e['hausse restante %']:.0f} %" if e['hausse restante %'] <= 100 else
+                                                                                        "prix encore sous le bas : hausse pas commencée"))
         else:
             L.append("  Aucun signal avant le sommet.")
         if len(r["alertes"]):
