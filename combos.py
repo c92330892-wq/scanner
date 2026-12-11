@@ -611,7 +611,7 @@ def _exit_grid(df, X, k, H, p):
 
 # ---------------- objectif dans un FVG ? (11/12) ----------------
 # FVG baissier (le prix est descendu en laissant un trou) AU-DESSUS du prix : bas de la bougie i-2 > haut de la bougie i.
-# « Non comblé » : depuis sa formation, aucun haut n'a atteint le haut du trou (s'il est entamé, on garde la partie restante).
+# « Non comblé » : depuis sa formation, aucun haut n'a atteint le haut du trou. Entamé par une mèche : il compte EN ENTIER.
 # « Gros » : trou ≥ 1 ATR (14) de SA propre unité (5 min ou 15 min) ; « très gros » : ≥ 2 ATR. Formé dans les 48 h avant l'entrée.
 FVG_LOOK_H = 48
 FVG_SIZES = (1.0, 2.0)
@@ -629,7 +629,7 @@ def _in_fvg(hi, i, bot, top, size, j, look, T, m):
     sel = (i <= j) & (i > j - look) & (size >= m) & (top > T) & (bot <= T)
     for q in np.flatnonzero(sel):
         mh = hi[i[q] + 1:j + 1].max() if j > i[q] else -np.inf          # plus haut atteint depuis le trou, jusqu'à l'entrée
-        if mh < top[q] and max(bot[q], mh) <= T: return True             # pas comblé, et l'objectif est dans la partie restante
+        if mh < top[q]: return True                                      # pas comblé (même méché) : le trou compte en entier
     return False
 
 
@@ -931,7 +931,7 @@ def longtest_extra(L):
             y = x.dropna(subset=["fvg5_1", "fvg15_1"])
             a5, a15 = y.fvg5_1 == 1, y.fvg15_1 == 1
             out.append(f"  6) L'objectif +X % tombe-t-il dans un gros FVG non comblé (trou laissé par une baisse, au-dessus du prix, "
-                       f"formé dans les {FVG_LOOK_H} h avant l'entrée ; gros = ≥ 1 ATR de son unité, très gros = ≥ 2 ATR) ?")
+                       f"formé dans les {FVG_LOOK_H} h avant l'entrée, compté en entier même s'il est méché ; gros = ≥ 1 ATR de son unité, très gros = ≥ 2 ATR) ?")
             for lab, m in (("dans un gros FVG 5 min ET 15 min", a5 & a15), ("5 min seulement", a5 & ~a15),
                            ("15 min seulement", ~a5 & a15), ("dans aucun gros FVG", ~a5 & ~a15),
                            ("très gros FVG 5 min ET 15 min", (y.fvg5_2 == 1) & (y.fvg15_2 == 1))):
