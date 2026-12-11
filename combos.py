@@ -682,6 +682,14 @@ def _fvg_target(df, X, k, p, H=None):
     return out
 
 
+def _buy_share(df, k):
+    """Part des achats au marché (taker buy, Binance) dans le volume de la bougie du signal, en %. NaN sans données."""
+    if "buy_usd" not in df: return np.full(len(k), np.nan)
+    b, v = df.buy_usd.to_numpy(dtype=float)[k], df.vol_usd.to_numpy(dtype=float)[k]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(v > 0, b / v * 100, np.nan)
+
+
 CONF_WAIT = 24          # entrée « confirmée » : 1re clôture au-dessus de l'EMA20 dans les 2 h qui suivent le signal
 
 
@@ -758,7 +766,7 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
                     if GROUP.get(c) in DATA: av &= have[DATA[GROUP[c]]]
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
                 k, R, W, OUT = outcome_at(df, X, e, H, with_exit=True)
-                more = {**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p), **_fvg_target(df, X, k, p, H)}
+                more = {**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p), **_fvg_target(df, X, k, p, H), "buy": _buy_share(df, k)}
                 E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, "X": X[k],
                                        "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **more}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
@@ -972,5 +980,12 @@ def longtest_extra(L):
                 out.append(f"        sur TOUS les trades de la règle · actuel : {st(z)}")
                 out.append(f"        sur TOUS · passer son tour quand l'objectif est dans un FVG (0 €) : {st(z, 'R_skip')}")
                 out.append(f"        sur TOUS · vente sous le bas du FVG quand il y en a un : {st(z, 'R_fbx')}")
+        if "buy" in x and x.buy.notna().any():
+            bs = x.buy
+            out.append(f"  7) Dans le volume de la bougie du signal, qui domine ? (achats au marché / volume total, Binance ; "
+                       f"médiane {np.nanmedian(bs):.0f} % d'achats)")
+            for lab, m in (("acheteurs dominent (≥ 55 % d'achats)", bs >= 55), ("équilibré (45 à 55 %)", (bs >= 45) & (bs < 55)),
+                           ("vendeurs dominent (< 45 % d'achats)", bs < 45), ("sans données acheteurs / vendeurs", bs.isna())):
+                if m.any(): out.append(f"     {lab} ({m.mean() * 100:.0f} % des trades) : {st(x[m])}")
         out.append("")
     return "\n".join(out)
