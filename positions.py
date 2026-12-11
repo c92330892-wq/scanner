@@ -204,7 +204,8 @@ def analyse(sym):
     if g is not None and {"long_liq_usd", "short_liq_usd"} <= set(g.columns):
         x = _last_h(g, 24); L, S = x.long_liq_usd.sum(), x.short_liq_usd.sum()
         if L + S > 0:
-            m = "🔴 surtout des longs" if L > 2 * S else "🟢 surtout des shorts (squeeze)" if S > 2 * L else "⚪ équilibré"
+            m = ("⚪ montants trop faibles pour conclure" if L + S < 20_000 else
+                 "🔴 surtout des longs" if L > 2 * S else "🟢 surtout des shorts (squeeze)" if S > 2 * L else "⚪ équilibré")
             F.append(f"**Liquidations 24 h** (Gate) : longs {L / 1e3:.0f} k$ · shorts {S / 1e3:.0f} k$ → {m}")
 
     # prime coréenne

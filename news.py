@@ -77,6 +77,11 @@ def news(sym, name=None, days=7):
     summary = {"score": 0.0, "unlock": False, "listing": False, "hack": False, "n": 0}
     if not len(df): return df, summary
     df = df[df.date.isna() | (df.date >= now - pd.Timedelta(days=days))]
+    # garde les titres qui parlent vraiment de la crypto (nom, ou ticker en majuscules) et écarte cours / convertisseurs / pronostics
+    from precurseurs import NOISE, _relevant
+    df = _relevant(df, sym.upper(), name if name and len(name) > 2 else None)
+    df = df[~df.titre.str.lower().str.contains(NOISE)]
+    if not len(df): return df.reset_index(drop=True), summary
     df["clé"] = df.titre.str.lower().str.replace(r"[^a-z0-9 ]", "", regex=True).str[:60]
     df = df.drop_duplicates("clé").drop(columns="clé").sort_values("date", ascending=False).reset_index(drop=True)
     df["ton"] = df.titre.map(tone)
