@@ -1,6 +1,8 @@
 """Qu'est-ce qui annonçait la hausse ? Pour quelques cryptos, on repère la plus forte hausse des dernières 24 h
 (du plus bas au plus haut, en M5), puis on regarde quels indicateurs se sont allumés avant ou au début du mouvement,
 et ce qui a prévenu de la rechute après le sommet. Tout est calculé avec ce qui était connu à chaque bougie."""
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -120,6 +122,101 @@ def warnings(df, j, bar_min=5):
     return sorted(out, key=lambda x: x[1])
 
 
+# ---------------- cause probable de la hausse (11/12) ----------------
+NEWS_BEFORE_H = 24      # une actualité publiée dans les 24 h avant le départ (ou 1 h après) peut l'expliquer
+KR_SHARE = 30           # Upbit ≥ 30 % du volume spot au départ : la Corée compte
+
+
+def _asof(s, t):
+    if s is None or not len(s): return np.nan
+    x = s[s.index <= t]
+    return float(x.iat[-1]) if len(x) else np.nan
+
+
+def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
+    """Qui a lancé la hausse, et pourquoi : achats spot ou futures au DÉPART (heure du plus bas + l'heure suivante),
+    levier ajouté, squeeze de shorts, Corée, actualité avant le départ. Données horaires Binance / OKX / Gate / Upbit."""
+    import positions
+    if D is None: D = positions.fetch(sym)[0]
+    if nw is None:
+        try:
+            import news
+            nw = news.news(sym, days=3)[0]
+        except Exception:
+            nw = pd.DataFrame(columns=["date", "titre", "source"])
+    h0 = t_low.floor("1h"); h1 = h0 + pd.Timedelta(hours=1); hT = t_high.floor("1h")
+    M = {"départ": h0}
+    N = positions.nets(D)
+    for lab, n in N.items():
+        M[lab + " départ"] = n[(n.index >= h0) & (n.index <= h1)].sum(min_count=1)
+        M[lab + " hausse"] = n[(n.index >= h0) & (n.index <= hT)].sum(min_count=1)
+    oi = D.get("bn_oi") if D.get("bn_oi") is not None else D.get("okx_oi")
+    a, b = _asof(oi, h0), _asof(oi, hT + pd.Timedelta(hours=1))
+    M["OI %"] = (b / a - 1) * 100 if a and np.isfinite(a) and np.isfinite(b) else np.nan
+    gt = D.get("gate")
+    if gt is not None and {"long_liq_usd", "short_liq_usd"} <= set(gt.columns):
+        y = gt[(gt.index >= h0) & (gt.index <= hT + pd.Timedelta(hours=1))]
+        M["liq shorts $"], M["liq longs $"] = y.short_liq_usd.sum(), y.long_liq_usd.sum()
+    ls = D.get("okx_ls") if D.get("okx_ls") is not None else D.get("bn_ls_acc")
+    M["L/S avant"], M["L/S sommet"] = _asof(ls, h0), _asof(ls, hT + pd.Timedelta(hours=1))
+    if D.get("up") is not None and D.get("up_usdt") is not None:
+        up = D["up"].vol_krw / D["up_usdt"].close.reindex(D["up"].index, method="ffill")
+        sp = sum(x.vol_usd.reindex(up.index).fillna(0) for x in (D.get("bn_spot"), D.get("okx_spot")) if x is not None) + up
+        w = (up.index >= h0) & (up.index <= h1)
+        M["part Upbit %"] = up[w].sum() / sp[w].sum() * 100 if sp[w].sum() > 0 else np.nan
+    # actualité : avant le départ (peut l'expliquer) / après (commente souvent la hausse)
+    nw = nw if nw is not None else pd.DataFrame(columns=["date", "titre", "source"])
+    dt = pd.to_datetime(nw["date"], utc=True) if len(nw) else pd.Series([], dtype="datetime64[ns, UTC]")
+    before = nw[(dt >= t_low - pd.Timedelta(hours=NEWS_BEFORE_H)) & (dt <= t_low + pd.Timedelta(hours=1))] if len(nw) else nw
+    after = nw[dt > t_low + pd.Timedelta(hours=1)] if len(nw) else nw
+    M["news avant"], M["news après"] = before, after
+
+    k = lambda v: f"{v / 1e3:+,.0f} k$".replace(",", " ")
+    t = lambda x: x.tz_convert(TZ).strftime("%d/%m %H:%M")
+    L, why = [], []
+    if btc_pct is not None and np.isfinite(btc_pct) and g < 5 and btc_pct >= g / 2:
+        why.append("suit le marché (BTC)"); L.append(f"📊 BTC a fait {btc_pct:+.1f} % pendant ce temps : la hausse suit surtout le marché.")
+    if len(before):
+        r = before.sort_values("date").iloc[-1]
+        lst = any(re.search(r"\blist(?:s|ing|ed)\b|\b(?:will|to) list\b|cotation", x.lower()) for x in before.titre)
+        why.append("actualité (listing)" if lst else "actualité")
+        L.append(f"📰 Actualité AVANT le départ ({len(before)}) : la plus proche « {r.titre} » ({t(pd.Timestamp(r.date))}, {r.source})"
+                 + (" · ⚠️ parle d'un listing" if lst else ""))
+    else:
+        L.append("📰 Aucune actualité publique trouvée avant le départ"
+                 + (f" ; {len(after)} article(s) APRÈS, qui commentent sûrement la hausse" if len(after) else "")
+                 + ("." if why else " → acheteurs informés avant tout le monde, ou achat organisé (pump), possible."))
+    ns, nf = M.get("net spot $ départ", np.nan), M.get("net futures $ départ", np.nan)
+    if np.isfinite(ns) or np.isfinite(nf):
+        ns0, nf0 = (0 if not np.isfinite(ns) else ns), (0 if not np.isfinite(nf) else nf)
+        if ns0 > 0 and ns0 >= nf0:
+            why.append("achats spot au départ"); m = "le départ vient du SPOT : de vrais acheteurs"
+        elif nf0 > 0:
+            why.append("futures au départ"); m = "le départ vient des FUTURES : des traders à levier"
+        else:
+            m = "les vendeurs au marché dominaient au départ : ce sont des ordres d'achat posés (limites) qui ont absorbé, pas des acheteurs pressés"
+        L.append(f"🚀 Départ ({t(h0)} → {t(h1 + pd.Timedelta(hours=1))}) : achats nets spot {k(ns0)} · futures {k(nf0)} → {m}")
+    pu = M.get("part Upbit %", np.nan)
+    if np.isfinite(pu) and pu >= KR_SHARE:
+        why.append("Corée (Upbit)"); L.append(f"🇰🇷 Upbit = {pu:.0f} % du volume spot au départ : la Corée a lancé ou porté le mouvement.")
+    doi = M["OI %"]
+    if np.isfinite(doi):
+        if doi > 50: why.append("levier"); L.append(f"📈 Open interest {doi:+.0f} % pendant la hausse : beaucoup de levier ajouté (nouveaux longs).")
+        elif doi < -10: why.append("rachat de shorts"); L.append(f"🔁 Open interest {doi:+.0f} % : des shorts se ferment (rachat forcé).")
+        else: L.append(f"⚪ Open interest {doi:+.0f} % : peu de levier en plus.")
+    ss, sl = M.get("liq shorts $", 0), M.get("liq longs $", 0)
+    lb, la = M["L/S avant"], M["L/S sommet"]
+    sq = ss > 2 * sl and ss >= 10_000
+    if sq or (np.isfinite(lb) and np.isfinite(la) and la < 0.7 * lb):
+        why.append("squeeze de shorts")
+        L.append("🧨 Squeeze : " + " · ".join(x for x in (
+            f"shorts liquidés {ss / 1e3:.0f} k$ (longs {sl / 1e3:.0f} k$)" if ss + sl > 0 else "",
+            f"comptes long/short {lb:.2f} → {la:.2f} (de plus en plus de vendeurs à découvert, forcés de racheter)"
+            if np.isfinite(lb) and np.isfinite(la) else "") if x))
+    L.insert(0, "CAUSE PROBABLE : " + (" + ".join(dict.fromkeys(why)) if why else "pas assez de données pour conclure"))
+    return {"texte": L, "M": M}
+
+
 def run(syms, tf="5m", with_flows=True, progress=None):
     import data
     say = progress or (lambda *a: None)
@@ -158,7 +255,13 @@ def run(syms, tf="5m", with_flows=True, progress=None):
             bi = b.index.searchsorted(df.index[i]); bj = b.index.searchsorted(df.index[j])
             if 0 < bi < len(b) and bj < len(b): bb = (b.iat[bj] / b.iat[bi] - 1) * 100
         X, rel_, base = reliability(df, None if s == "BTC" else btc, bar_min)
-        out.append({"fiab": rel_, "base": base, "X %": X, "crypto": s, "prix": price, "bas": lo, "t bas": df.index[i], "haut": hi, "t haut": df.index[j], "hausse %": g,
+        cz = None
+        if with_flows and s != "BTC":
+            try:
+                cz = cause(s, df.index[i], df.index[j], g, bb)
+            except Exception as e:                       # une source qui ne répond pas ne doit pas tout bloquer
+                cz = {"texte": [f"CAUSE PROBABLE : données indisponibles ({type(e).__name__})"], "M": {}}
+        out.append({"cause": cz, "fiab": rel_, "base": base, "X %": X, "crypto": s, "prix": price, "bas": lo, "t bas": df.index[i], "haut": hi, "t haut": df.index[j], "hausse %": g,
                     "depuis le sommet %": (price / hi - 1) * 100, "BTC pendant %": bb, "signaux": pd.DataFrame(ev),
                     "alertes": pd.DataFrame(wn), "flux": pd.DataFrame(snap).T if snap else None, "tf": tf})
     say(1.0, "Terminé")
@@ -215,6 +318,8 @@ def text(R):
         L.append(f"\n{r['crypto']} · hausse {r['hausse %']:+.1f} % du {t(r['t bas'])} ({r['bas']:.6g}) au {t(r['t haut'])} ({r['haut']:.6g})"
                  + (f" · BTC pendant ce temps {r['BTC pendant %']:+.1f} %" if r["BTC pendant %"] is not None else "")
                  + f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet")
+        if r.get("cause"):
+            L += ["  " + x for x in r["cause"]["texte"]]
         if len(r["signaux"]):
             L.append("  Signaux avant / pendant la hausse (minutes par rapport au plus bas · % de la hausse qu'il restait) :")
             for _, e in r["signaux"].iterrows():

@@ -335,7 +335,8 @@ with tab5:
 
     with st.container(border=True):
         st.markdown("**🔍 Qu'est-ce qui annonçait la hausse ?**")
-        st.caption("Pour chaque crypto : la plus forte hausse des dernières 24 h (du plus bas au plus haut), les indicateurs qui se sont "
+        st.caption("Pour chaque crypto : la plus forte hausse des dernières 24 h (du plus bas au plus haut), sa CAUSE PROBABLE (qui a acheté au "
+                   "départ, spot ou futures, levier, squeeze de shorts, Corée, actualité avant ou après), les indicateurs qui se sont "
                    "allumés avant ou au début (et quelle part de la hausse il restait à faire à ce moment-là), ce qui a prévenu de la rechute, "
                    "et les flux (spot, futures, Corée) avant, au plus bas, après et au sommet. Le bilan dit quels signaux arrivent tôt "
                    "chez le plus de cryptos.")
@@ -371,6 +372,9 @@ with tab5:
                 if "erreur" in r: st.warning(f"{r['crypto']} : {r['erreur']}"); continue
                 with st.expander(f"{r['crypto']} · {r['hausse %']:+.1f} % du {r['t bas'].tz_convert(TZ):%H:%M} au {r['t haut'].tz_convert(TZ):%H:%M}"
                                  f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet"):
+                    if r.get("cause"):
+                        st.markdown("**🔎 " + r["cause"]["texte"][0] + "**")
+                        for x_ in r["cause"]["texte"][1:]: st.markdown("- " + x_)
                     for lab, T_ in (("Signaux haussiers", r["signaux"]), ("Après le sommet", r["alertes"])):
                         if len(T_):
                             st.markdown(f"**{lab}**")
