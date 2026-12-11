@@ -212,9 +212,30 @@ def candles_okx(sym, tf, n=1000):
     return _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd", "buy_usd"]).tail(n)
 
 
+GATE_SPOT = "https://api.gateio.ws/api/v4/spot/candlesticks"
+
+
+def candles_gate(sym, tf, n=1000):
+    """Gate.io spot : cryptos absentes de Binance et d'OKX (ex. BTW, RAIN, PIEVERSE). Pas d'achats au marché."""
+    step = TF_MIN[tf] * 60
+    to = int(time.time()) // step * step + step          # fin = après la bougie en cours
+    rows = []
+    while len(rows) < n:
+        k = min(1000, n - len(rows))                     # Gate : 1000 bougies max par requête, fenêtre from / to
+        j, st = get_json(GATE_SPOT, {"currency_pair": f"{sym}_{QUOTE}", "interval": tf, "from": to - k * step, "to": to - 1})
+        if not isinstance(j, list) or not j: break
+        rows = j + rows; to -= k * step
+        if len(j) < k: break                             # plus d'historique
+    if not rows: return None
+    # Gate : [t (s), volume en USDT, close, high, low, open, volume en crypto, …]
+    rows = [[int(x[0]) * 1000, x[5], x[3], x[4], x[2], x[6] if len(x) > 6 else "nan", x[1], "nan"] for x in rows]
+    df = _frame(rows, ["t", "open", "high", "low", "close", "volume", "vol_usd", "buy_usd"])
+    return df[~df.index.duplicated()].tail(n)
+
+
 def candles(sym, tf, n=1000, source="binance"):
     """Renvoie (bougies clôturées, dernier prix) ou (None, None)."""
-    order = (candles_binance, candles_okx) if source != "okx" else (candles_okx, candles_binance)
+    order = ((candles_binance, candles_okx) if source != "okx" else (candles_okx, candles_binance)) + (candles_gate,)
     for f in order:
         df = f(sym, tf, n)
         if df is not None and len(df) > 30:

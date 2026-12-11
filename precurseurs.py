@@ -153,6 +153,10 @@ def _relevant(nw, sym, name):
     return nw[m]
 
 
+# pages de cours ou de pronostic (« Price Today », « Price Prediction »…) : ce ne sont pas des nouvelles
+NOISE = r"\bprice (?:today|prediction|predictions|analysis|forecast|chart|update)\b|\blive \w+ price\b|\bprice in (?:usd|eur)\b|\bhow to buy\b|\bshould you buy\b"
+
+
 def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     """Qui a lancé la hausse, et pourquoi : achats spot ou futures au DÉPART (t_low = bougie du départ réel, voir start_bar :
     son heure et l'heure d'avant),
@@ -188,6 +192,7 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
         M["part Upbit %"] = up[w].sum() / sp[w].sum() * 100 if sp[w].sum() > 0 else np.nan
     # actualité : avant le départ (peut l'expliquer) / après (commente souvent la hausse)
     nw = nw if nw is not None else pd.DataFrame(columns=["date", "titre", "source"])
+    if len(nw): nw = nw[~nw.titre.str.lower().str.contains(NOISE)]
     dt = pd.to_datetime(nw["date"], utc=True) if len(nw) else pd.Series([], dtype="datetime64[ns, UTC]")
     before = nw[(dt >= t_low - pd.Timedelta(hours=NEWS_BEFORE_H)) & (dt <= t_low + pd.Timedelta(hours=1))] if len(nw) else nw
     after = nw[dt > t_low + pd.Timedelta(hours=1)] if len(nw) else nw
@@ -226,6 +231,7 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     if np.isfinite(doi):
         if doi > 50: why.append("levier"); L.append(f"📈 Open interest {doi:+.0f} % pendant la hausse : beaucoup de levier ajouté (nouveaux longs).")
         elif doi < -10: why.append("rachat de shorts"); L.append(f"🔁 Open interest {doi:+.0f} % : des shorts se ferment (rachat forcé).")
+        elif doi >= 10: L.append(f"⚪ Open interest {doi:+.0f} % : un peu de levier ajouté, pas assez pour expliquer la hausse.")
         else: L.append(f"⚪ Open interest {doi:+.0f} % : peu de levier en plus.")
     ss, sl = M.get("liq shorts $", 0), M.get("liq longs $", 0)
     lb, la = M["L/S avant"], M["L/S sommet"]
