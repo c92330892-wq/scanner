@@ -405,9 +405,12 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
             k = lo + on[-1]
             if not np.isfinite(X[k]): continue
             e = df.close.iat[k]; x = X[k]
-            hi, lo_ = df.high.iloc[k + 1:].max(), df.low.iloc[k + 1:].min()
-            etat = ("❌ stop déjà touché" if k < last and lo_ <= e * (1 - x / 200) else
-                  "✅ objectif déjà atteint" if k < last and hi >= e * (1 + x / 100) else
+            # comme dans le test : le PREMIER touché compte (même bougie : stop, prudent) ; après, le trade est fini
+            aft = df.iloc[k + 1:k + 1 + p["H"]]
+            up_ = np.flatnonzero(aft.high.to_numpy() >= e * (1 + x / 100)); dn_ = np.flatnonzero(aft.low.to_numpy() <= e * (1 - x / 200))
+            fu_, fd_ = (up_[0] if len(up_) else np.inf), (dn_[0] if len(dn_) else np.inf)
+            etat = ("❌ stop déjà touché" if np.isfinite(fd_) and fd_ <= fu_ else
+                  "✅ objectif déjà atteint" if np.isfinite(fu_) else
                   "⚠️ déjà parti" if price > e * (1 + x / 400) else "🟢 encore valable")
             fv = _fvg_target(df, X, [k], p)              # l'objectif tombe-t-il dans un gros FVG (vu à l'entrée) ?
             f5, f15 = fv["fvg5_1"][0] == 1, fv["fvg15_1"][0] == 1
@@ -439,7 +442,7 @@ def live(top_n=100, progress=None, only=None, fresh_h=FOLLOW_H, no_memes=False):
             W.at[i, "note"] += f" · trade précédent ({r['allumée'].tz_convert('Europe/Paris'):%H:%M}) : {quoi}"
     if not rows:
         E_ = pd.DataFrame(); E_.attrs = dict(memes_out=gone, watch=W, btc4=b4_now); return E_
-    T = pd.DataFrame(rows).sort_values("allumée", ascending=False)
+    T = pd.DataFrame(rows).sort_values("allumée", ascending=False, kind="stable")   # même bougie : la règle 1 d'abord, toujours
     # une ligne par crypto : la règle la plus récente, avec le nombre de règles allumées
     T["règles"] = T.groupby("crypto").règle.transform("count")
     T = T.drop_duplicates("crypto")
