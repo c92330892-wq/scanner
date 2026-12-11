@@ -703,7 +703,7 @@ def _extras(df, X, k, H, bc, p):
     e20, e50 = df.EMA20.to_numpy(), df.EMA50.to_numpy()
     d20, d50, dlow = double_line(df)
     D1, H1 = p["D1"], p["H1"]
-    out = {c: np.full(len(k), np.nan) for c in ("f24", "spike", "dd24", "up", "R_ema", "R_mix", "R_conf")}
+    out = {c: np.full(len(k), np.nan) for c in ("f24", "spike", "dd24", "up", "R_ema", "R_mix", "R_conf", "btc_b4", "btc_a4")}
     for i, j in enumerate(k):
         if j < D1 + 1: continue
         stop_pct = X[j] / 200; e = cl[j]; stop = e * (1 - stop_pct); tgt = e * (1 + X[j] / 100)
@@ -713,6 +713,9 @@ def _extras(df, X, k, H, bc, p):
         out["spike"][i] = h1.max() / c24 if c24 > 0 else -1.0                   # part de la hausse 24 h faite en une seule heure (-1 : en baisse sur 24 h)
         out["dd24"][i] = (hi[j - D1:j + 1].max() / e - 1) * 100                  # chute depuis le plus haut 24 h
         out["up"][i] = float(e20[j] > e50[j])
+        # BTC sur les 4 h avant l'entrée, et les 4 h après (description du marché seulement, ne sert à aucune décision)
+        out["btc_b4"][i] = (bc[j] / bc[j - 4 * H1] - 1) * 100
+        out["btc_a4"][i] = (bc[min(len(bc) - 1, j + 4 * H1)] / bc[j] - 1) * 100
         # ta sortie EMA (EMA20 < EMA50 et clôture sous les deux), stop de sécurité identique, 24 h max
         r = double_exit(lo, cl, d20, d50, dlow, j, e, stop, H)
         if r: out["R_ema"][i] = r[0]
@@ -894,35 +897,50 @@ def _exits_text(x, st):
     return L
 
 
-HOUR_SLOTS = [(0, 3), (3, 6), (6, 9), (9, 12), (12, 15), (15, 18), (18, 21), (21, 24)]
-
-
-def _hours_text(x, Bh, p_min, st):
-    """8) Heure d'entrée (Paris, clôture de la bougie du signal) : combien de signaux et quel résultat par tranche de 3 h,
-    face au hasard AUX MÊMES HEURES (le marché bouge plus à certaines heures, le hasard aussi)."""
+def _hours_text(x, p_min, st):
+    """8) Heure d'entrée (Paris, clôture de la bougie du signal), heure par heure : nombre de signaux et résultat."""
     if not len(x): return []
-    hx = (x.t + pd.Timedelta(minutes=p_min)).dt.tz_convert("Europe/Paris")
-    hb = (Bh.t + pd.Timedelta(minutes=p_min)).dt.tz_convert("Europe/Paris") if len(Bh) else None
-    out = ["  8) Heure d'entrée (heure de Paris) : quand y a-t-il le plus de signaux, et lesquels gagnent ? "
-           "(hasard = entrées au hasard aux mêmes heures)"]
-    for a, b in HOUR_SLOTS:
-        m = (hx.dt.hour >= a) & (hx.dt.hour < b)
-        bm = Bh.R.to_numpy()[((hb.dt.hour >= a) & (hb.dt.hour < b)).to_numpy()] if hb is not None else np.array([])
-        hz = f"{bm.mean() * 10:+.2f} €" if len(bm) else "–"
-        out.append(f"     {a:02d} h – {b:02d} h ({m.mean() * 100:.0f} % des signaux, hasard {hz}) : {st(x[m.to_numpy()])}")
-    we = (hx.dt.dayofweek >= 5).to_numpy()
-    bwe = (hb.dt.dayofweek >= 5).to_numpy() if hb is not None else np.zeros(0, bool)
-    for lab, m, bm in (("semaine (lun → ven)", ~we, ~bwe), ("week-end", we, bwe)):
-        bb = Bh.R.to_numpy()[bm] if len(bm) else np.array([])
-        out.append(f"     {lab} ({m.mean() * 100:.0f} % des signaux, hasard {bb.mean() * 10 if len(bb) else np.nan:+.2f} €) : "
-                   f"{st(x[m])}")
+    h = (x.t + pd.Timedelta(minutes=p_min)).dt.tz_convert("Europe/Paris").dt.hour.to_numpy()
+    cnt = np.bincount(h, minlength=24); avg = len(x) / 24
+    out = [f"  8) Signaux heure par heure (heure de Paris, entrée) · moyenne {avg:.0f} signaux par heure :"]
+    for hh in range(24):
+        m = h == hh
+        out.append(f"     {hh:02d} h : {cnt[hh]} signaux ({cnt[hh] / len(x) * 100:.0f} %, {cnt[hh] / avg:.1f} × la moyenne) · {st(x[m])}")
+    top = np.argsort(-cnt, kind="stable")[:3]
+    out.append("     le plus de signaux : " + " · ".join(f"{t:02d} h ({cnt[t]})" for t in top))
+    return out
+
+
+CLUSTERS = [("1 crypto seule", 1, 1), ("2 cryptos", 2, 2), ("3 à 4 cryptos", 3, 4), ("5 cryptos ou plus", 5, 10 ** 9)]
+
+
+def _clusters_text(E, p_min, st):
+    """9) Plusieurs cryptos qui donnent le signal dans la même heure (les 2 règles, une crypto comptée une fois) :
+    est-ce un mouvement de tout le marché (BTC) ? et ces trades gagnent-ils plus ?"""
+    if not len(E) or "btc_b4" not in E: return []
+    y = E.assign(hr=(E.t + pd.Timedelta(minutes=p_min)).dt.floor("1h")).sort_values("t").drop_duplicates(["hr", "coin"])
+    n = y.groupby("hr").coin.transform("size")
+    y = y.assign(n=n)
+    H = y.groupby("hr").agg(n=("coin", "size"), b4=("btc_b4", "mean"), a4=("btc_a4", "mean"), R=("R", "mean"),
+                            coins=("coin", lambda s: " ".join(s)))
+    f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m/%y %H h")
+    out = [f"■ 9) Plusieurs signaux dans la même heure (les 2 règles, chaque crypto comptée une fois) · {len(H)} heures avec au moins un signal",
+           "   heures avec … : nombre d'heures · BTC 4 h avant / 4 h après (moyenne) · résultat des trades"]
+    for lab, a, b in CLUSTERS:
+        mh = (H.n >= a) & (H.n <= b); my = (y.n >= a) & (y.n <= b)
+        if not mh.any(): continue
+        out.append(f"     {lab} : {int(mh.sum())} heures · BTC {H.b4[mh].mean():+.2f} % avant / {H.a4[mh].mean():+.2f} % après · {st(y[my])}")
+    out.append("   Les 10 heures avec le plus de signaux :")
+    for t, r in H.sort_values(["n", "b4"], ascending=[False, False]).head(10).iterrows():
+        out.append(f"     {f(t)} : {r.n} cryptos ({r.coins}) · BTC {r.b4:+.1f} % les 4 h avant, {r.a4:+.1f} % les 4 h après · "
+                   f"résultat moyen {r.R * 10:+.2f} €")
     return out
 
 
 def longtest_extra(L):
     """Deux vérifications sur la période jamais vue (avant le choix), sans meme coins (comme 🔎 Candidats) :
     1. « effet d'annonce / sell the news » : force très forte, hausse faite d'un seul pic, prix déjà loin sous le plus haut 24 h ;
-    2. ta méthode EMA : position vs EMA à l'entrée, entrée confirmée (clôture au-dessus de l'EMA20), sortie EMA ; … 8. heure d'entrée."""
+    2. ta méthode EMA : position vs EMA à l'entrée, entrée confirmée (clôture au-dessus de l'EMA20), sortie EMA ; … 8. signaux heure par heure ; 9. signaux simultanés."""
     if not L: return "Pas de détail (pas de données BTC)."
     E, B = L["E"], L["B"]
     if not len(E) or "f24" not in E: return "Pas de détail (relance le test long)."
@@ -933,8 +951,7 @@ def longtest_extra(L):
         recent = (E.t - pt) <= pd.Timedelta(hours=24)
         E = E.assign(prev=np.select([pt > E.t, (pw == -1) & recent, (pw == 1) & recent], ["ouvert", "stop", "objectif"], "première"))
     E = E[(_period(E.t) == "avant") & ~E.meme].assign(ep=lambda d: d.t.dt.floor(EP))
-    Bh = B[(_period(B.t) == "avant") & ~B.meme]
-    base = Bh.R.to_numpy()
+    base = B[(_period(B.t) == "avant") & ~B.meme].R.to_numpy()
     hz = base.mean() * 10 if len(base) else np.nan
 
     def st(x, col="R"):
@@ -1016,6 +1033,7 @@ def longtest_extra(L):
             for lab, m in (("acheteurs dominent (≥ 55 % d'achats)", bs >= 55), ("équilibré (45 à 55 %)", (bs >= 45) & (bs < 55)),
                            ("vendeurs dominent (< 45 % d'achats)", bs < 45), ("sans données acheteurs / vendeurs", bs.isna())):
                 if m.any(): out.append(f"     {lab} ({m.mean() * 100:.0f} % des trades) : {st(x[m])}")
-        out += _hours_text(x, Bh, p_min, st)
+        out += _hours_text(x, p_min, st)
         out.append("")
+    out += _clusters_text(E[E["règle"] < len(L["rules"])], p_min, st)
     return "\n".join(out)

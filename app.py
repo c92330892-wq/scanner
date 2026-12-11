@@ -247,7 +247,7 @@ with tab4:
                                            "hasard": T_["hasard avant €"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "–"),
                                            "épisodes": T_["épisodes avant"]}), hide_index=True, width="stretch")
             st.code(combos.longtest_text(L_, T_), language=None)
-            st.markdown("**🔎 Détail : effet d'annonce, méthode EMA, sorties, objectif dans un FVG, heures d'entrée**")
+            st.markdown("**🔎 Détail : effet d'annonce, méthode EMA, sorties, objectif dans un FVG, heure par heure, signaux simultanés**")
             st.code(combos.longtest_extra(L_), language=None)
     with st.container(border=True):
         st.markdown("**🚀 Test à part : allumage spot**")
