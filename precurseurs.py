@@ -255,7 +255,8 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     if np.isfinite(ns) or np.isfinite(nf):
         ns0, nf0 = (0 if not np.isfinite(ns) else ns), (0 if not np.isfinite(nf) else nf)
         if max(abs(ns0), abs(nf0)) < 20_000:
-            m = "flux trop faibles pour conclure (moins de 20 k$) : le mouvement s'est fait ailleurs ou sur peu de volume"
+            m = ("achats et ventes au marché équilibrés sur Binance + OKX (net < 20 k$) : pas de conclusion. "
+                 "Le volume peut être gros mais à double sens, ou la poussée venir d'ailleurs (Coinbase, Bybit, Kraken ne sont pas suivis)")
         elif ns0 > 0 and ns0 >= nf0:
             why.append("achats spot au départ"); m = "le départ vient du SPOT : de vrais acheteurs" + (" (pendant que les futures vendaient)" if nf0 < 0 else "")
         elif nf0 > 0:
