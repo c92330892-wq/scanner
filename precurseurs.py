@@ -179,7 +179,8 @@ def _relevant(nw, sym, name):
     """Garde les titres qui parlent vraiment de la crypto : son nom, ou son ticker en majuscules (3 lettres et plus)."""
     if not len(nw): return nw
     pats = [re.escape(name.lower())] if name else []
-    m = nw.titre.str.lower().str.contains("|".join(rf"\b{p}\b" for p in pats)) if pats else pd.Series(False, index=nw.index)
+    # un nom coupé par « ... » en fin de titre (« quant... » = quantum ?) ne prouve rien
+    m = nw.titre.str.lower().str.contains("|".join(rf"\b{p}\b(?!\s*(?:\.\.\.|…))" for p in pats)) if pats else pd.Series(False, index=nw.index)
     if len(sym) >= 3: m |= nw.titre.str.contains(rf"\b{re.escape(sym)}\b")
     return nw[m]
 
@@ -253,7 +254,9 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     ns, nf = M.get("net spot $ départ", np.nan), M.get("net futures $ départ", np.nan)
     if np.isfinite(ns) or np.isfinite(nf):
         ns0, nf0 = (0 if not np.isfinite(ns) else ns), (0 if not np.isfinite(nf) else nf)
-        if ns0 > 0 and ns0 >= nf0:
+        if max(abs(ns0), abs(nf0)) < 20_000:
+            m = "flux trop faibles pour conclure (moins de 20 k$) : le mouvement s'est fait ailleurs ou sur peu de volume"
+        elif ns0 > 0 and ns0 >= nf0:
             why.append("achats spot au départ"); m = "le départ vient du SPOT : de vrais acheteurs" + (" (pendant que les futures vendaient)" if nf0 < 0 else "")
         elif nf0 > 0:
             why.append("futures au départ"); m = "le départ vient des FUTURES : des traders à levier"
