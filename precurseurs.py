@@ -185,7 +185,7 @@ def _relevant(nw, sym, name):
 
 
 # pages de cours ou de pronostic (« Price Today », « Price Prediction »…) : ce ne sont pas des nouvelles
-NOISE = r"\bprice (?:today|prediction|predictions|analysis|forecast|chart|update)\b|\blive \w+ price\b|\bprice in (?:usd|eur)\b|\bhow to buy\b|\bshould you buy\b|\bconvert(?:er)?\b|'s insights\b"
+NOISE = r"\bprice (?:today|prediction|predictions|analysis|forecast|chart|update)\b|\blive \w+ price\b|\bprice in (?:usd|eur)\b|\bhow to buy\b|\bshould you buy\b|\bconvert(?:er)?\b|'s insights\b|\bprice (?:risks?|eyes|targets?|outlook|could|may|holds|slips|dips)\b"
 NOISE += (r"|\bgainers?\b|\blosers?\b|\bposts? a [+-]?\d|\bprix d[ue'’]|\baujourd|\bprévision|\b(?:monte|grimpe|bondit|chute) de [+-]?\d"
           r"|\b(?:rises?|rising|jumps?|surges?|soars?|climbs?|gains?) (?:by )?[+-]?\d+(?:[.,]\d+)? ?%(?!.*\blist)")   # simples comptes rendus du cours
 
@@ -236,8 +236,10 @@ def cause(sym, t_low, t_high, g, btc_pct, D=None, nw=None):
     k = lambda v: f"{v / 1e3:+,.0f} k$".replace(",", " ")
     t = lambda x: x.tz_convert(TZ).strftime("%d/%m %H:%M")
     L, why = [], []
-    if btc_pct is not None and np.isfinite(btc_pct) and g < 5 and btc_pct >= g / 2:
-        why.append("suit le marché (BTC)"); L.append(f"📊 BTC a fait {btc_pct:+.1f} % pendant ce temps : la hausse suit surtout le marché.")
+    if btc_pct is not None and np.isfinite(btc_pct) and btc_pct >= g / 2 and (g < 5 or btc_pct >= 2):
+        why.append("suit le marché (BTC)")
+        L.append(f"📊 BTC a fait {btc_pct:+.1f} % pendant ce temps : " + ("la hausse suit surtout le marché." if g < 5 else
+                 f"au moins la moitié de la hausse ({g:+.1f} %) vient du marché ; le reste ({g - btc_pct:+.1f} pts) est propre à la crypto."))
     if len(before):
         r = before.sort_values("date").iloc[-1]
         lst = any(re.search(r"\blist(?:s|ing|ed)\b|\b(?:will|to) list\b|cotation", x.lower()) for x in before.titre)
