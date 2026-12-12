@@ -306,18 +306,8 @@ assert all(len({GROUP[n] for n in r}) == len(r) for r in RULES)
 # Force vs BTC 24 h ≥ +4 au lieu de +5, testé le 11/12 sur un an : trades ajoutés +0,11 € (règle 1) et −0,70 € (règle 2) → on garde +5.
 
 
-# ---------------- TEST MARCHÉ HAUSSIER (12/12) : dans le 📅 test long seulement, ne sert PAS au scanner ----------------
-UP_RULES = [
-    ("BTC monte", ("plus fort que BTC 24 h", "RSI < 35", "volume ×3", "BTC en hausse 4 h")),      # ta règle 1, seulement quand BTC monte
-    ("BTC monte", ("plus fort que BTC 24 h", "BTC en hausse 4 h", "RSI < 35")),                    # miroir de ta règle 2
-    ("BTC monte", ("plus fort que BTC 24 h", "BTC en hausse 4 h", "EMA20 > EMA50", "RSI < 40")),   # repli dans une tendance
-    ("BTC monte", ("plus fort que BTC 4 h", "BTC en hausse 4 h", "cassure du plus haut 24 h", "volume ×3")),  # cassure avec volume
-]
-
-
-def up_features(df):
-    with np.errstate(invalid="ignore"):
-        return {"RSI < 40": df.RSI.to_numpy() < 40}
+# Marché haussier (BTC en hausse 4 h), testé le 12/12 sur un an : 4 idées (règle 1 quand BTC monte, miroir règle 2, repli RSI < 40
+# en tendance, cassure 24 h + volume) → −1,97 à −0,19 €, aucune positive → abandonné.
 
 
 def _rule_mask(C, r):
@@ -758,7 +748,7 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
     import data
     say = progress or (lambda *a: None)
     p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
-    rules = [("retenue", r) for r in RULES] + UP_RULES
+    rules = [("retenue", r) for r in RULES]
     U, src = data.universe_for(top_n, only)
     syms = [s for s in U.crypto.tolist() if s != "BTC"]
     warm = 7 * D1 + 300; n = days * D1 + warm + H
@@ -780,7 +770,6 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
             h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
             X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
             C, have = features(df, btc, p)
-            C = {**C, **up_features(df)}
             ok = (np.arange(len(df)) >= warm) & (df.index >= start)
             cover["n"] += 1; cover["spot"] += have["spot"][ok].mean() > 0.5
             bc = btc.close.reindex(df.index).ffill().to_numpy()
@@ -856,13 +845,7 @@ def longtest_text(L, T):
           f"Données : achats spot sur ≥ la moitié de la période pour {c['spot']}/{c['n']} cryptos. "
           "Attention : les cryptos testées sont celles du top ACTUEL (celles qui ont disparu ne sont pas dedans).",
           f"Meme coins ({L.get('meme_src', '?')}) dans le test : {', '.join(L.get('memes', [])) or 'aucun'}.", ""]
-    hdr = False
     for _, r in T.iterrows():
-        if r["série"] != "retenue" and not hdr:
-            hdr = True
-            L_ += ["", "TEST MARCHÉ HAUSSIER (BTC en hausse sur 4 h). Toute l'année compte comme « jamais vu ». 4 idées testées en même temps : "
-                   "une seule ligne 🟢 de justesse peut être de la chance ; on n'ajoute une règle que si elle est nettement au-dessus du hasard ET positive "
-                   "dans la plupart des trimestres.", ""]
         if "épisodes avant" not in r or pd.isna(r.get("épisodes avant")):
             L_.append(f"[{r['série']}] {r['règle']} : {r['verdict']}"); continue
         if not r["trades avant"] and not r["n choix"] and not r["n après"]:
