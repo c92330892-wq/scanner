@@ -2,7 +2,8 @@
 
 Signal 1 : une bougie 1 h clôture avec un RSI 14 < 30 (après être revenu ≥ 30 : un épisode). On surveille 48 h.
 Entrée : divergence haussière en 15 min pendant l'épisode.
-- creux 1 : bougie 15 min avec un RSI 15 min < 30, plus bas que les 3 bougies d'avant et pas plus bas que la suivante ;
+- creux 1 : APRÈS la clôture 1 h sous 30, bougie 15 min avec un RSI 15 min < 30, plus bas que les 3 bougies d'avant et pas
+  plus bas que la suivante ;
 - creux 2 : une bougie fait un nouveau plus bas sous le creux 1 (le plus bas depuis le creux 1, 12 h maximum après),
   avec un RSI 15 min plus haut qu'au creux 1 ;
 - achat dès la clôture de la bougie du creux 2 (= ouverture de la suivante). Une entrée par épisode.
@@ -24,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 8
+VERSION = 9
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -132,17 +133,18 @@ def _coin(sym, days):
         c1[j] = r15[j] < RSI_C1 and l[j] < l[j - PIV:j].min() and l[j] <= l[j + 1]
     _dv = {}
 
-    def div_at(i):
+    def div_at(i, lo):
         """Creux 1 de la divergence dont la bougie i est le creux 2 (connu à la clôture de i), ou -1.
+        Le creux 1 doit commencer APRÈS la clôture 1 h sous 30 (bougie ≥ lo) : d'abord le RSI 1 h, ensuite le 15 min.
         Parmi les creux 1 depuis lesquels i est le plus bas, on garde celui au RSI le plus bas (s'il est sous celui de i)."""
-        if i in _dv: return _dv[i]
+        if (i, lo) in _dv: return _dv[i, lo]
         best, m = -1, l[i - 1] if i >= 1 else -np.inf
-        for j in range(i - 1, max(i - GAP[1], 0) - 1, -1):
+        for j in range(i - 1, max(i - GAP[1], lo, 0) - 1, -1):
             m = min(m, l[j])
             if m <= l[i]: break                              # un plus bas plus récent : i n'est pas sous ce creux
             if j <= i - GAP[0] and c1[j] and r15[j] < r15[i] and (best < 0 or r15[j] < r15[best]):
                 best = j
-        _dv[i] = best
+        _dv[i, lo] = best
         return best
     # tendance de fond : clôture journalière > moyenne 200 j, connue à la clôture du jour (index = ouverture)
     try:
@@ -173,7 +175,7 @@ def _coin(sym, days):
             for p2 in range(max(k0 - 1, 1), kend - 1 if kend < n else n):
                 if p2 + 1 <= busy_until: continue                # déjà en position sur cette crypto
                 if not np.isfinite(r15[p2]): continue
-                p1 = div_at(p2)
+                p1 = div_at(p2, k0)
                 if p1 < 0: continue
                 f = p2 + 1                                        # achat à l'ouverture qui suit la clôture du creux 2
                 tconf = idx[p2] + pd.Timedelta(minutes=15)        # clôture de la bougie du creux 2
@@ -294,7 +296,7 @@ def report(V, live, miss, hist):
     if not len(T): return "Aucun trade dans la version de base."
     a, b = T.t.min().tz_convert(TZ), T.t.max().tz_convert(TZ)
     L = [f"📉 RSI 1 h < 30 + DIVERGENCE 15 MIN · {T.crypto.nunique()} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y} · {len(T)} trades (version de base)",
-         "Signal : clôture 1 h avec RSI < 30, puis dans les 48 h une divergence haussière RSI 15 min : creux 1 avec RSI 15 min < 30, "
+         "Signal : clôture 1 h avec RSI < 30, PUIS dans les 48 h une divergence haussière RSI 15 min : creux 1 (après le signal) avec RSI 15 min < 30, "
          "puis creux 2 plus bas (au plus 12 h après) avec un RSI plus haut → achat dès la clôture de la bougie du creux 2. Stop −5 %, objectif +2 à +5 % (ordre limite), "
          "pas de limite de temps (en position tant que ni l'un ni l'autre n'est touché). 0,1 % par ordre. "
          "A = 1re moitié (choix), B = 2de moitié (vérification).",
@@ -405,7 +407,7 @@ def report(V, live, miss, hist):
     if len(P):
         L += ["", f"10 TRADES PERDANTS AU HASARD (version de base : stop −5 %, objectif +2 %) · {len(T[T['m2'] == 'stop'])} perdants sur {T['m2'].isin(['stop', 'objectif']).sum()} trades terminés",
               "À vérifier sur TradingView (graphique Binance, Gate pour AERO), heure de Paris, heure = ouverture de la bougie. "
-              "Le creux 1 (RSI 15 min < 30) peut être un peu avant le signal 1 h ; le creux 2 est la bougie d'achat - 15 min. "
+              "Le creux 1 (RSI 15 min < 30) vient toujours après la clôture de la bougie 1 h sous 30 ; le creux 2 est la bougie d'achat - 15 min. "
               "Le RSI de TradingView peut différer de 1 ou 2 points selon l'historique chargé. Schémas : dans l'app, sous ce texte."]
         for i, r in enumerate(P.itertuples(), 1):
             ts = exit_time(r)                                              # bougie où le stop est touché
