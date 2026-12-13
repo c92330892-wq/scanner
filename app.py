@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies, quotidien
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, quotidien, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -675,4 +675,27 @@ with tab6:
                 st.bar_chart(Pq["D"].rename("$ par jour (gains clôturés)"), height=220)
         with st.expander("📋 Texte à copier (gain quotidien)", expanded=True):
             st.code(quotidien.report(QD["S"], QD["T"], QD["pend"], QD["nr"], qd_risk), language=None)
+
+    # ---------- 📉 RSI 1 h < 30 + divergence 15 min ----------
+    st.markdown("---")
+    st.markdown("**📉 RSI 1 h sous 30 puis divergence haussière RSI en 15 min**")
+    st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min (creux plus bas, RSI plus haut), confirmée par "
+               "3 bougies sans nouveau plus bas → achat. Stop −5 %, objectifs +2 / +3 / +4 / +5 % comparés, pas de limite de temps. "
+               "1 an de bougies 15 min, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes.")
+    rd_list = st.text_input("Cryptos", value=rsidiv.DEFAULT, key="rd_list")
+    if st.button("📉 Lancer le test RSI + divergence", key="rd_go", width="stretch"):
+        bar = st.progress(0.0, text="Lecture des bougies 15 min sur 1 an…")
+        try:
+            T_, live_, miss_, hist_ = rsidiv.run(data.parse_list(rd_list),
+                                                 progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
+            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, v=rsidiv.VERSION)
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_rd = None
+        bar.empty()
+    RDs = st.session_state.get("res_rd")
+    if RDs and RDs.get("v") != rsidiv.VERSION:
+        st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
+    elif RDs:
+        with st.expander("📋 Texte à copier (RSI + divergence)", expanded=True):
+            st.code(rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]), language=None)
 
