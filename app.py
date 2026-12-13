@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies, quotidien
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, quotidien, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -639,4 +639,37 @@ with tab6:
         st.plotly_chart(fig, width="stretch")
         with st.expander("📋 Texte à copier (bilan + plan du jour)", expanded=True):
             st.code(strategies.report(R, sg_cap, SG["miss"], sg_alloc), language=None)
+
+    # ---------- ⚡ Gain quotidien ----------
+    st.markdown("---")
+    st.markdown("**⚡ Gain quotidien : entrées sur niveaux, et quelle prise de bénéfices laisse le mieux courir les gains ?**")
+    st.caption("Entrées : repli Fibonacci 0,618 d'une impulsion, retour dans un FVG 4 h, mèche sous le plus bas de la veille. "
+               "10 sorties comparées : objectif fixe, extension 1,618, PDH / PWH / PMH, FVG 4 h baissier, stops suiveurs (ATR, rendre 23,6 / 38,2 / 50 % "
+               "de la hausse), cassure de tendance 4 h, mixte. Bougies 1 h sur 1 an, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. "
+               "Long : 3 à 10 minutes.")
+    qd_risk = st.selectbox("Risque par trade (capital de 1000 $, gains réinvestis)", [0.01, 0.02, 0.03], index=1, key="qd_risk",
+                           format_func=lambda r: f"{r * 100:.0f} %")
+    if st.button("⚡ Lancer l'étude gain quotidien", key="qd_go", width="stretch"):
+        bar = st.progress(0.0, text="Lecture des bougies 1 h sur 1 an…")
+        try:
+            S_, pend_, nr_, miss_ = quotidien.run(progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
+            if not len(S_): raise RuntimeError("Aucun trade : données indisponibles.")
+            st.session_state.res_qd = dict(S=S_, pend=pend_, nr=nr_, miss=miss_, T=quotidien.table(S_), v=quotidien.VERSION)
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_qd = None
+        bar.empty()
+    QD = st.session_state.get("res_qd")
+    if QD and QD.get("v") != quotidien.VERSION:
+        st.warning("⚠️ Résultat calculé avec une ancienne version : relance l'étude.")
+    elif QD:
+        bq = quotidien.best(QD["T"])
+        if bq is not None:
+            Pq = quotidien.portfolio(QD["S"], bq.entrée, bq.filtre, bq.sortie, qd_risk)
+            if Pq is not None:
+                kv([("Meilleur choix · B", f"{bq['m B']:+.2f} €", f"A {bq['m A']:+.2f} € pour 10 € risqués"),
+                    ("1000 $ deviennent", f"{Pq['final']:,.0f} $".replace(",", " "), f"pire baisse {Pq['dd']:.0f} %"),
+                    ("Moyenne par jour", f"{Pq['jour']:+.1f} $", f"≥ +10 $ : {Pq['j10']:.0f} % des jours")])
+                st.bar_chart(Pq["D"].rename("$ par jour (gains clôturés)"), height=220)
+        with st.expander("📋 Texte à copier (gain quotidien)", expanded=True):
+            st.code(quotidien.report(QD["S"], QD["T"], QD["pend"], QD["nr"], qd_risk), language=None)
 
