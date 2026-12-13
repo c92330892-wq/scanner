@@ -33,6 +33,10 @@ FEAT = {   # nom : (libellé, unité)
 FLOWK = list(flows.FLOW_FEATS)          # critères de flux (Gate, Upbit, Hyperliquid, spot Binance)
 for _k in FLOWK: FEAT.setdefault(_k, (_k, ""))
 FLOW_DAYS = 160                         # recul des stats futures Gate (≈ 4000 heures)
+# même mesure sur deux durées = doublon : jamais ensemble dans une combinaison
+SAME = {"btc24": "btc", "btc4": "btc", "vs90": "vs90", "famille": "vs90",
+        "spot net 1 h %": "spot net", "spot net 4 h %": "spot net", "OI 4 h %": "OI", "OI 24 h %": "OI",
+        "prime KR %": "prime KR", "prime KR 4 h (pts)": "prime KR", "prime HL %": "prime HL", "prime HL 8 h %": "prime HL"}
 
 
 def features(df, btc, bh=1):
@@ -308,7 +312,7 @@ def study(S, col="res", feats=None):
     for f in (feats if feats is not None else [x for x in FEAT if x not in FLOWK] + ["famille", "futures"]):
         if f not in S or S[f].isna().all(): continue
         g = S[f].astype(str) if f in ("famille", "futures") else bins(S, f)
-        if g is None: continue
+        if g is None or g.nunique() < 2: continue          # un seul groupe (ex. « futures inconnu » partout) = pas un critère
         T = table(S.assign(_g=g), "_g")
         T = T[(T["poids A"] >= MIN_N) & (T["poids B"] >= MIN_N)]
         if not len(T): continue
@@ -327,6 +331,8 @@ def study(S, col="res", feats=None):
     from itertools import combinations
     for kk in (2, 3):
         for cc in combinations(top, kk):
+            fam = [SAME.get(c[0], c[0]) for c in cc]
+            if len(set(fam)) < len(fam): continue
             m = np.logical_and.reduce([c[1].to_numpy() for c in cc])
             X = S[m]
             a, b = X[X["période"] == "A"], X[X["période"] == "B"]
@@ -419,5 +425,5 @@ def report(S, ST, nread, STF=None):
                              f"B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants)")
                 if len(K):
                     for _, r in K.head(3).iterrows():
-                        L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f})")
+                        L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants)")
     return "\n".join(L)
