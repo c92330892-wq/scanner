@@ -600,12 +600,12 @@ with tab5:
 
 # ======================= STRATÉGIES =======================
 with tab6:
-    st.markdown("**💼 Trois stratégies pour faire grossir un capital, testées sur ~6 ans puis appliquées aujourd'hui**")
+    st.markdown("**💼 Quatre stratégies pour faire grossir un capital, testées sur ~6 ans puis appliquées aujourd'hui**")
     st.caption("1. **Tendance de fond** (semaines à mois) : achat d'une clôture au plus haut de 50 jours si BTC est au-dessus de sa moyenne 200 j, "
                "vente quand la clôture passe sous le plus bas des 20 derniers jours. · 2. **Rotation hebdomadaire** : chaque lundi, les 5 cryptos "
                "les plus fortes sur 4 et 12 semaines, parts égales ; tout en liquide si BTC est sous sa moyenne 200 j. · 3. **Achat de panique** "
                "(quelques jours) : après une journée à −15 % avec gros volume, ordre limite 3 % plus bas ; revente à +12 %, stop clôture −15 %, "
-               "5 jours max. Bougies journalières, achat au comptant, 0,1 % par ordre. Long : 1 à 3 minutes.")
+               "5 jours max. · 4. **Rotation saison des altcoins** : la rotation, seulement si BTC > moyenne 200 j ET ETH/BTC > moyenne 100 j, parmi les 50 plus gros volumes cotés depuis ≥ 1 an. Bougies journalières, achat au comptant, 0,1 % par ordre. Long : 1 à 3 minutes.")
     c1, c2, c3 = st.columns(3)
     sg_risk = c1.selectbox("Risque par trade (stratégies 1 et 3)", [0.01, 0.02, 0.03], index=1, key="sg_risk",
                            format_func=lambda r: f"{r * 100:.0f} % du capital" + (" (prudent)" if r == 0.01 else " (offensif)" if r == 0.03 else ""))
@@ -615,7 +615,7 @@ with tab6:
         bar = st.progress(0.0, text="Lecture des bougies journalières (~6 ans)…")
         try:
             P_, miss_ = strategies.load(progress=lambda i, n: bar.progress(i / n, text=f"Lecture… {i}/{n} cryptos"))
-            bar.progress(1.0, text="Simulation des 3 stratégies…")
+            bar.progress(1.0, text="Simulation des 4 stratégies…")
             st.session_state.res_sg = dict(P=P_, miss=miss_, R={}, v=strategies.VERSION)
         except Exception as e:
             st.error(str(e)); st.session_state.res_sg = None
@@ -625,13 +625,13 @@ with tab6:
         st.warning("⚠️ Données chargées avec une ancienne version : relance le test.")
     elif SG:
         if sg_risk not in SG["R"]:
-            with st.spinner("Simulation des 3 stratégies…"):
+            with st.spinner("Simulation des 4 stratégies…"):
                 SG["R"][sg_risk] = strategies.run_all(SG["P"], risk=sg_risk)
         R = dict(SG["R"][sg_risk], mix=strategies.mix(SG["R"][sg_risk], sg_alloc))
         kv([(strategies.NAMES[s] if s in strategies.NAMES else lab, f"x{R[s]['stats']['mult']:.2f}",
              f"pire baisse {R[s]['stats']['dd']:.0f} % · x5 en 6 mois {R[s]['stats']['x5']:.0f} % du temps")
-            for s, lab in (("s1", ""), ("s2", ""), ("s3", ""), ("mix", f"Portefeuille {sg_alloc}"), ("btc", "BTC gardé"))])
-        Q = pd.DataFrame({lab: R[s]["eq"] for s, lab in (("s1", "1. Tendance"), ("s2", "2. Rotation"), ("s3", "3. Panique"),
+            for s, lab in (("s1", ""), ("s2", ""), ("s3", ""), ("s4", ""), ("mix", f"Portefeuille {sg_alloc}"), ("btc", "BTC gardé"))])
+        Q = pd.DataFrame({lab: R[s]["eq"] for s, lab in (("s1", "1. Tendance"), ("s2", "2. Rotation"), ("s3", "3. Panique"), ("s4", "4. Rotation saison alt"),
                                                            ("mix", sg_alloc), ("btc", "BTC gardé"))})
         fig = go.Figure([go.Scatter(x=Q.index, y=Q[c], name=c, mode="lines") for c in Q.columns])
         fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), yaxis_type="log", yaxis_title="$ (départ 1000, échelle log)",

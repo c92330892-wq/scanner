@@ -17,17 +17,22 @@ from concurrent.futures import ThreadPoolExecutor
 
 import data
 
-VERSION = 1
+VERSION = 2
 COST = 0.001          # 0,1 % par ordre
 DAYS = 2400           # ~6,5 ans de bougies journalières (200 j de chauffe pour la moyenne 200 j de BTC)
 TOP_LIQ = 100         # univers à chaque date : les 100 plus gros volumes moyens 30 j
 MIN_HIST = 90         # jours de cotation minimum (évite les premiers jours après un listing)
 START = 1000.0        # capital de départ du test ($)
 W6 = 182              # fenêtre « 6 mois » en jours
-NAMES = {"s1": "1. Tendance de fond", "s2": "2. Rotation hebdomadaire", "s3": "3. Achat de panique"}
+NAMES = {"s1": "1. Tendance de fond", "s2": "2. Rotation hebdomadaire", "s3": "3. Achat de panique",
+         "s4": "4. Rotation saison des altcoins"}
 # répartitions du portefeuille combiné (tendance / rotation / panique), sans rééquilibrage
 ALLOCS = {"40/40/20": {"s1": 0.4, "s2": 0.4, "s3": 0.2}, "50/0/50": {"s1": 0.5, "s2": 0.0, "s3": 0.5},
-          "30/0/70": {"s1": 0.3, "s2": 0.0, "s3": 0.7}, "0/0/100": {"s1": 0.0, "s2": 0.0, "s3": 1.0}}
+          "30/0/70": {"s1": 0.3, "s2": 0.0, "s3": 0.7}, "0/0/100": {"s1": 0.0, "s2": 0.0, "s3": 1.0},
+          # rotation = 4. saison des altcoins
+          "30/30/40 (rotation saison alt)": {"s1": 0.3, "s4": 0.3, "s3": 0.4},
+          "20/20/60 (rotation saison alt)": {"s1": 0.2, "s4": 0.2, "s3": 0.6}}
+ALT_TOP, ALT_HIST, ALT_SMA = 50, 365, 100      # 4. : 50 plus gros volumes, cotées depuis ≥ 365 j, ETH/BTC > moyenne 100 j
 
 
 # ---------- données ----------
@@ -64,6 +69,21 @@ def indicators(P):
     btc = C["BTC"]
     regime = (btc > btc.rolling(200, min_periods=200).mean()).to_numpy()
     return elig.to_numpy(), regime
+
+
+def indicators_alt(P, I):
+    """4. Rotation saison des altcoins : univers plus sûr (50 plus gros volumes, cotées depuis ≥ 1 an) et régime
+    « BTC > moyenne 200 j ET ETH/BTC > moyenne 100 j » (l'argent passe de BTC aux altcoins). Règle fixée avant le test."""
+    C, V = P["close"], P["vol_usd"]
+    liq = V.rolling(30, min_periods=20).mean()
+    rk = liq.rank(axis=1, ascending=False)
+    elig = (rk <= ALT_TOP) & (C.notna().cumsum() >= ALT_HIST) & C.notna()
+    if "ETH" in C:
+        eb = C["ETH"] / C["BTC"]
+        alt = (eb > eb.rolling(ALT_SMA, min_periods=ALT_SMA).mean()).to_numpy()
+    else:
+        alt = np.zeros(len(C), bool)
+    return elig.to_numpy(), I[1] & alt, alt
 
 
 # ---------- carnet d'ordres simulé ----------
@@ -273,21 +293,26 @@ VARIANTS = {"s1": [("plus haut 20 j / sortie 10 j", dict(entry=20, exit_=10)), (
                    ("plus haut 100 j / sortie 50 j", dict(entry=100, exit_=50))],
             "s2": [("top 3", dict(k=3)), ("top 5", {}), ("top 10", dict(k=10))],
             "s3": [("chute −10 %", dict(drop=0.10)), ("chute −15 %", {}), ("chute −20 %", dict(drop=0.20))]}
-FUN = {"s1": s1, "s2": s2, "s3": s3}
+FUN = {"s1": s1, "s2": s2, "s3": s3, "s4": s2}       # 4. = même rotation, univers et régime de saison des altcoins
+VARIANTS["s4"] = VARIANTS["s2"]
 
 
 def run_all(P, risk=0.02):
-    """Les 3 stratégies (réglages fixés à l'avance), leurs variantes (solidité), le portefeuille combiné et BTC conservé."""
+    """Les 4 stratégies (réglages fixés à l'avance), leurs variantes (solidité), le portefeuille combiné et BTC conservé."""
     I = indicators(P)
+    Ia = indicators_alt(P, I)
     R = {}
     for s, f in FUN.items():
-        kw = dict(risk=risk) if s != "s2" else {}
-        R[s] = f(P, I, **kw)
+        kw = dict(risk=risk) if s in ("s1", "s3") else {}
+        Ix = Ia[:2] if s == "s4" else I
+        R[s] = f(P, Ix, **kw)
         R[s]["stats"] = stats(R[s]["eq"], R[s]["trades"], R[s]["expo"])
         R[s]["var"] = []
         for lab, v in VARIANTS[s]:
-            r = R[s] if not v else f(P, I, **kw, **v)
+            r = R[s] if not v else f(P, Ix, **kw, **v)
             R[s]["var"].append((lab, stats(r["eq"], r["trades"])))
+    R["s4"]["state"]["ethbtc"] = bool(Ia[2][-1])
+    R["s4"]["state"]["btc200"] = bool(I[1][-1])
     E = R["s1"]["eq"]
     btc = P["close"]["BTC"].reindex(E.index).ffill()
     R["btc"] = dict(eq=btc / btc.iloc[0] * START, stats=stats(btc / btc.iloc[0] * START))
@@ -299,7 +324,7 @@ def run_all(P, risk=0.02):
 
 def mix(R, alloc="40/40/20"):
     """Portefeuille combiné : chaque stratégie gère sa part du capital, sans rééquilibrage."""
-    E = sum(ALLOCS[alloc][s] * R[s]["eq"] for s in FUN)
+    E = sum(ALLOCS[alloc].get(s, 0) * R[s]["eq"] for s in FUN)
     return dict(eq=E, stats=stats(E))
 
 
@@ -318,11 +343,12 @@ def _m(x):
 
 def report(R, capital=1000.0, miss=(), alloc="40/40/20"):
     a, b = R["period"]
-    L = [f"💼 BILAN DES 3 STRATÉGIES · bougies journalières · {R['n']} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y}",
+    L = [f"💼 BILAN DES 4 STRATÉGIES · bougies journalières · {R['n']} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y}",
          f"Départ 1000 $ · 0,1 % par ordre · décisions à la clôture journalière (00 h UTC = 1 h / 2 h Paris), exécution à l'ouverture suivante "
          f"ou par ordre limite · risque par trade (stratégies 1 et 3) : {R['risk'] * 100:.0f} % du capital. "
          "Univers à chaque date : 100 plus gros volumes du top 300 actuel. ⚠️ Les cryptos mortes depuis ne sont pas dans le test : "
-         "résultats un peu trop beaux, surtout pour la rotation.", ""]
+         "résultats un peu trop beaux, surtout pour la rotation. 4. = rotation seulement en saison des altcoins (BTC > moyenne 200 j "
+         "ET ETH/BTC > moyenne 100 j), parmi les 50 plus gros volumes cotés depuis ≥ 1 an : règle fixée AVANT ce test.", ""]
     rows = [(NAMES[s], R[s]["stats"]) for s in FUN] + [(f"Portefeuille {alloc} (tendance / rotation / panique)", mix(R, alloc)["stats"]), ("BTC acheté et gardé", R["btc"]["stats"])]
     L.append("RÉSULTAT SUR TOUTE LA PÉRIODE (1000 $ au départ)")
     for n, st in rows:
@@ -345,10 +371,14 @@ def report(R, capital=1000.0, miss=(), alloc="40/40/20"):
     L += ["", f"À FAIRE AUJOURD'HUI (selon les règles, pour {_eur(capital)} € répartis {alloc.replace("/", " / ")}). « En cours » = ce que la stratégie "
                "détient déjà ; si tu démarres, suis la ligne « Démarrage »."]
     for s in FUN:
-        stt, part = R[s]["state"], capital * ALLOCS[alloc][s]
+        stt, part = R[s]["state"], capital * ALLOCS[alloc].get(s, 0)
         if part <= 0:
             L.append(f"{NAMES[s]} : non utilisée dans cette répartition"); continue
-        L.append(f"{NAMES[s]} ({_eur(part)} €) · BTC {'au-dessus de' if stt['regime'] else 'SOUS'} sa moyenne 200 j")
+        if s == "s4":
+            L.append(f"{NAMES[s]} ({_eur(part)} €) · BTC {'au-dessus de' if stt['btc200'] else 'SOUS'} sa moyenne 200 j · "
+                     f"ETH/BTC {'au-dessus de' if stt['ethbtc'] else 'SOUS'} sa moyenne 100 j → saison des altcoins : {'OUI' if stt['regime'] else 'non'}")
+        else:
+            L.append(f"{NAMES[s]} ({_eur(part)} €) · BTC {'au-dessus de' if stt['regime'] else 'SOUS'} sa moyenne 200 j")
         for p in stt["pos"]:
             x = f"  – en cours : {p['crypto']} depuis le {p['entrée']:%d/%m/%y} à {_px(p['prix'])}, dernier {_px(p['dernier'])} ({p['résultat_pct']:+.0f} %)"
             if s == "s1":
@@ -365,7 +395,7 @@ def report(R, capital=1000.0, miss=(), alloc="40/40/20"):
             if s == "s1":
                 L.append(f"  ➜ ACHETER {p['crypto']} vers {_px(p['prix'])} : {_eur(p['part'] / 100 * part)} € · alarme clôture journalière sous "
                          f"{_px(p['alarme'])}")
-            elif s == "s2":
+            elif s in ("s2", "s4"):
                 L.append(f"  ➜ ACHETER {p['crypto']} vers {_px(p['prix'])} : {_eur(p['part'] / 100 * part)} €")
             else:
                 L.append(f"  ➜ ORDRE LIMITE {p['crypto']} (journée à {p['baisse']:.0f} %) à {_px(p['limite'])} pour 24 h : "
@@ -373,12 +403,14 @@ def report(R, capital=1000.0, miss=(), alloc="40/40/20"):
         if s == "s1":
             L.append("  Démarrage : achète les ➜ ; une position « en cours » seulement si son alarme est à moins de 15 % sous le prix "
                      "(sinon le risque est trop loin), avec le montant indiqué.")
-        if s == "s2":
+        if s in ("s2", "s4"):
             L.append("  classement actuel : " + ", ".join(f"{t['crypto']} ({t['score']:+.0f} %)" for t in stt["top"])
                      + f" · prochaine décision : lundi {stt['next'] + pd.Timedelta(days=1):%d/%m} à 00 h UTC (1 h / 2 h Paris)")
             if stt["regime"] and stt["top"]:
                 L.append(f"  Démarrage : achète les {len(stt['top'])} du classement, {_eur(part / 5)} € chacune "
                          "(le reste en liquide s'il y en a moins de 5), puis révision chaque lundi.")
+            elif s == "s4":
+                L.append("  Démarrage : pas de saison des altcoins → rester en liquide jusqu'à ce que BTC > moyenne 200 j ET ETH/BTC > moyenne 100 j.")
             else:
                 L.append("  Démarrage : BTC sous sa moyenne 200 j → rester en liquide jusqu'à ce qu'il repasse au-dessus.")
         if s == "s3":
