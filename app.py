@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -550,3 +550,37 @@ with tab5:
                     st.code(pumps.study_text(E, PP["SIG"], 20), language=None)
                 st.caption("Le top market cap est celui d'AUJOURD'HUI : une crypto qui a pumpé puis coulé hors du top n'apparaît pas. "
                            "Pas un conseil financier.")
+
+        # ---------- 🔬 Étude complète des départs de hausse ----------
+        st.markdown("---")
+        st.markdown("**🔬 Étude complète : quels critères, visibles AVANT l'entrée, donnent un résultat positif ?**")
+        st.caption("Tous les départs de hausse de l'année (bougie 1 h ≥ +3 % avec volume ×3), pumps ou pas. Trade réaliste : entrée ~10 min "
+                   f"après, {etude.COST} % par ordre, stop selon la volatilité, moitié vendue à +2× le risque puis stop suiveur. "
+                   "Critères choisis sur les 6 premiers mois, vérifiés sur les 6 suivants. Long : 3 à 8 minutes.")
+        if st.button("🔬 Lancer l'étude", key="et_go", width="stretch"):
+            bar = st.progress(0.0, text="Lecture des bougies 1 h sur 12 mois…")
+            try:
+                S_, nr_, miss_ = etude.run(int(st.session_state.get("pp_n", 300)), 365,
+                                           progress=lambda i, n: bar.progress(i / n, text=f"Lecture des bougies… {i}/{n}"))
+                if not len(S_): raise RuntimeError("Aucun signal : données indisponibles.")
+                bar.progress(1.0, text="Calcul des critères…")
+                st.session_state.res_et = dict(S=S_, nr=nr_, miss=miss_, st=etude.study(S_))
+            except Exception as e:
+                st.error(str(e)); st.session_state.res_et = None
+            bar.empty()
+        ET = st.session_state.get("res_et")
+        if ET:
+            b_, R_, K_ = ET["st"]
+            kv([("Signaux", f"{len(ET['S'])}", f"{ET['nr']} cryptos"), ("Tous · A", f"{b_['€ A'].iloc[0]:+.2f} €", "6 premiers mois"),
+                ("Tous · B", f"{b_['€ B'].iloc[0]:+.2f} €", "6 derniers mois")])
+            if len(R_):
+                st.markdown("**Meilleur groupe de chaque critère** (✅ = tient sur les deux périodes)")
+                st.dataframe(pd.DataFrame({"": R_.tient.map({True: "✅", False: ""}),
+                                           "critère": R_.critère.map(lambda f: etude.FEAT.get(f, (f,))[0]), "groupe": R_.groupe,
+                                           "€ A": R_["€ A"], "signaux A": R_["n A"], "€ B": R_["€ B"], "signaux B": R_["n B"],
+                                           "gagnants B": R_["gagnants % B"]}),
+                             hide_index=True, width="stretch", column_config={
+                                 "€ A": st.column_config.NumberColumn(format="%+.2f €"), "€ B": st.column_config.NumberColumn(format="%+.2f €"),
+                                 "gagnants B": st.column_config.NumberColumn(format="%.0f %%")})
+            with st.expander("📋 Texte à copier (étude complète)", expanded=True):
+                st.code(etude.text(ET["S"], b_, R_, K_, ET["nr"]), language=None)
