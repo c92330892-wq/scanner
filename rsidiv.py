@@ -106,9 +106,11 @@ def _trade(o, h, l, f, E, S=None, S1=None):
     return out
 
 
-def _coin(sym, days):
+def _coin(sym, days, decal=0):
+    """decal : nombre de jours retirés à la fin (0 = les 12 derniers mois ; 365 = les 12 mois d'avant, période de contrôle).
+    Les trades ouverts avant la fin de la période vont jusqu'à leur sortie réelle."""
     fx = (data.candles_binance, data.candles_gate, data.candles_okx)
-    df, _ = data.candles(sym, "15m", (days + 5) * 96, fetchers=fx)
+    df, _ = data.candles(sym, "15m", (days + decal + 5) * 96, fetchers=fx)
     if df is None: raise ValueError("aucune bougie 15 min reçue (Binance, Gate et OKX injoignables ou limite de requêtes)")
     if len(df) < 96 * 10: raise ValueError(f"seulement {len(df) / 96:.0f} jours de bougies 15 min")
     df = df[~df.index.duplicated()]
@@ -169,7 +171,7 @@ def _coin(sym, days):
         return best
     # tendance de fond : clôture journalière > moyenne 200 j, connue à la clôture du jour (index = ouverture)
     try:
-        dd, _ = data.candles(sym, "1d", days + 260, fetchers=fx)
+        dd, _ = data.candles(sym, "1d", days + decal + 260, fetchers=fx)
     except Exception:
         dd = None
     if dd is not None and len(dd):
@@ -185,10 +187,11 @@ def _coin(sym, days):
 
     rows, live = [], []
     for var in VARS:
-        t_start = idx[-1] - pd.Timedelta(days=days)
+        t_end = idx[-1] - pd.Timedelta(days=decal)
+        t_start = t_end - pd.Timedelta(days=days)
         busy_until = -1
         for t0, vb, rid in zip(starts, sbase, sid):
-            if t0 < t_start: continue
+            if t0 < t_start or t0 > t_end: continue
             k0 = idx.searchsorted(t0)                           # 1re bougie 15 min après la clôture de l'heure du signal
             kend = min(k0 + WIN, n)
             done = False
@@ -254,11 +257,11 @@ def exit_time(r):
     return r.z2
 
 
-def run(syms, days=DAYS, progress=None, workers=6):
+def run(syms, days=DAYS, progress=None, workers=6, decal=0):
     """Renvoie (trades, à surveiller, cryptos sans données, historique en jours, schémas des perdants tirés au hasard)."""
     parts, live, miss, hist, done, dfs = [], [], [], {}, 0, {}
     with ThreadPoolExecutor(workers) as pool:
-        futs = [(s, pool.submit(_coin, s, days)) for s in syms]
+        futs = [(s, pool.submit(_coin, s, days, decal)) for s in syms]
         for s, fu in futs:
             try:
                 out = fu.result()
@@ -273,6 +276,7 @@ def run(syms, days=DAYS, progress=None, workers=6):
             done += 1
             if progress: progress(done, len(futs))
     T = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+    if decal: live = []                                   # période passée : rien « à faire aujourd'hui »
     if len(T):
         mid = T.t.min() + (T.t.max() - T.t.min()) / 2
         T["période"] = np.where(T.t < mid, "A", "B")

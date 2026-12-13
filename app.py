@@ -729,14 +729,18 @@ with tab6:
     st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min sur les clôtures (creux 1 avec RSI < 30 pendant que le RSI 1 h est encore sous 30, "
                "creux 2 dans les 4 h, plus bas ou au plus +0,5 %, RSI d'au moins 3 points plus haut, sans RSI > 50 entre les deux) → achat dès la clôture du creux 2. Stop −5 % ou sous le 2e creux, avec ou sans filtre moyenne 200 j, "
                "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, et un stop suiveur (−1 %, remonté dès +0,5 %), pas de limite de temps. "
-               "1 an de bougies 15 min, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes.")
+               "1 an de bougies 15 min (les 12 derniers mois, ou les 12 d'avant en contrôle), 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes.")
     rd_list = st.text_input("Cryptos", value=rsidiv.DEFAULT, key="rd_list")
+    rd_per = st.radio("Période", ["12 derniers mois", "12 mois d'avant (contrôle)"], horizontal=True, key="rd_per",
+                      help="Contrôle : les 12 mois qui précèdent. Si tu as choisi tes cryptos d'après les résultats des 12 derniers mois, "
+                           "c'est la seule période qui les juge honnêtement (elle n'a pas servi à les choisir).")
     if st.button("📉 Lancer le test RSI + divergence", key="rd_go", width="stretch"):
-        bar = st.progress(0.0, text="Lecture des bougies 15 min sur 1 an…")
+        bar = st.progress(0.0, text="Lecture des bougies 15 min…")
         try:
-            T_, live_, miss_, hist_, ex_ = rsidiv.run(data.parse_list(rd_list),
+            dec_ = 365 if rd_per.startswith("12 mois d'avant") else 0
+            T_, live_, miss_, hist_, ex_ = rsidiv.run(data.parse_list(rd_list), decal=dec_,
                                                       progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
-            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION)
+            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION, decal=dec_)
         except Exception as e:
             st.error(str(e)); st.session_state.res_rd = None
         bar.empty()
@@ -745,7 +749,8 @@ with tab6:
         st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
     elif RDs:
         with st.expander("📋 Texte à copier (RSI + divergence)", expanded=True):
-            st.code(rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]), language=None)
+            st.code(("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if RDs.get("decal") else "")
+                    + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]), language=None)
         P_ = rsidiv.losers(RDs["T"])
         if len(P_) and RDs.get("ex"):
             with st.expander("📈 Schémas des 10 trades perdants tirés au hasard (stop −5 %, objectif +2 %)", expanded=False):
