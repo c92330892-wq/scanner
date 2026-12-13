@@ -20,7 +20,7 @@ from setups import rsi
 TZ = "Europe/Paris"
 TFS = {   # unité : (bougies par heure, jours étudiés, hausse min de la bougie %, volume min ×, durée max du trade en h)
     "1h": (1, 365, 3.0, 3.0, 72), "15m": (4, 180, 2.0, 4.0, 24), "5m": (12, 90, 1.5, 5.0, 24)}
-VERSION = 2          # à augmenter quand le calcul de l'étude change (l'app signale alors un résultat ancien)
+VERSION = 3          # à augmenter quand le calcul de l'étude change (l'app signale alors un résultat ancien)
 COST = 0.1            # % par ordre (frais + slippage)
 MIN_N = 60            # signaux minimum (pondérés) par groupe et par période
 FEAT = {   # nom : (libellé, unité)

@@ -246,7 +246,8 @@ def at_signal(F, df, k, bar_min, close_h=None):
     if up is not None and usdt is not None and len(up) and close_h is not None:
         tu = T.floor("h") - pd.Timedelta(hours=1)               # début de la dernière bougie Upbit 1 h terminée avant T
         def prem(t):
-            a, u, c = _asof(up.close, t), _asof(usdt.close, t), _asof(close_h, t + pd.Timedelta(hours=1))
+            # même heure partout : bougies indexées par leur heure de DÉBUT, toutes clôturées à t + 1 h ≤ T
+            a, u, c = _asof(up.close, t), _asof(usdt.close, t), _asof(close_h, t)
             return (a / u / c - 1) * 100 if u and c and np.isfinite(a) else np.nan
         # la bougie Upbit doit exister à cette heure-là (sinon la crypto n'était pas listée ou pas échangée)
         if tu in up.index:
