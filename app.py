@@ -104,6 +104,46 @@ with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_sta
 MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
 ML = "ma liste"
 
+def _rd_chart(r, d, i):
+    """Schéma d'un trade du test RSI + divergence : bougies 15 min + RSI 15 min, avec signal, creux, achat, stop, objectif."""
+    from plotly.subplots import make_subplots
+    tz = rsidiv.TZ
+    ts = rsidiv.exit_time(r)
+    d = d.copy(); d.index = d.index.tz_convert(tz)
+    pas = "15 min"
+    if len(d) > 480:                                       # trade long : bougies 1 h pour rester lisible
+        d = d.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "rsi": "last"}).dropna(); pas = "1 h"
+    T0, T1 = r.t.tz_convert(tz), ts.tz_convert(tz)
+    c1, c2, sg = r.creux1.tz_convert(tz), r.creux2.tz_convert(tz), r.signal.tz_convert(tz)
+    hi = d[(d.index >= T0) & (d.index <= T1)]
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.7, 0.3], vertical_spacing=0.03)
+    fig.add_trace(go.Candlestick(x=d.index, open=d.open, high=d.high, low=d.low, close=d.close, name="prix",
+                                 increasing_line_color="#26a69a", decreasing_line_color="#ef5350"), row=1, col=1)
+    fig.add_vrect(x0=sg - pd.Timedelta(hours=1), x1=sg, fillcolor="#ef5350", opacity=0.12, line_width=0, row="all", col=1)
+    for y, col, dash, nm, at_ in ((r.E * 1.02, "#26a69a", "dash", "objectif +2 %", 0), (r.E, "#888", "dot", "achat", 1),
+                                  (r.S, "#ef5350", "dash", "stop −5 %", 0)):
+        fig.add_trace(go.Scatter(x=[T0, T1], y=[y, y], mode="lines+text", line=dict(color=col, dash=dash, width=1.5),
+                                 text=[nm, ""] if at_ == 0 else ["", nm], textposition="top right" if at_ == 0 else "top left",
+                                 textfont=dict(color=col, size=10), hoverinfo="skip"), row=1, col=1)
+    fig.add_trace(go.Scatter(x=[c1, c2], y=[r.prix1, r.prix2], mode="lines+markers+text", text=["1", "2"],
+                             textposition=["bottom left", "bottom right"], textfont=dict(size=12), line=dict(color="#ff9800", width=2),
+                             marker=dict(size=10, color=["#2196f3", "#ff9800"])), row=1, col=1)
+    fig.add_trace(go.Scatter(x=[T0], y=[r.E], mode="markers", marker=dict(symbol="triangle-up", size=14, color="#2e7d32")), row=1, col=1)
+    fig.add_trace(go.Scatter(x=[T1], y=[r.S], mode="markers", marker=dict(symbol="x", size=13, color="#c62828")), row=1, col=1)
+    if len(hi):
+        fig.add_trace(go.Scatter(x=[hi.high.idxmax()], y=[hi.high.max()], mode="markers+text", text=[f"+{r.x2:.2f} %"],
+                                 textposition="top center", marker=dict(symbol="diamond", size=9, color="#7e57c2")), row=1, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d.rsi, mode="lines", line=dict(color="#7e57c2", width=1.3)), row=2, col=1)
+    fig.add_hline(y=30, line=dict(color="#999", dash="dot", width=1), row=2, col=1)
+    fig.add_trace(go.Scatter(x=[c1, c2], y=[r.rsi1, r.rsi2], mode="lines+markers", line=dict(color="#ff9800", width=2),
+                             marker=dict(size=9, color=["#2196f3", "#ff9800"])), row=2, col=1)
+    fig.update_layout(height=470, showlegend=False, margin=dict(l=45, r=10, t=45, b=30), xaxis_rangeslider_visible=False,
+                      title=dict(text=f"{i}. {r.crypto} · achat {T0:%d/%m/%y %H:%M}<br>stop touché {T1:%d/%m %H:%M} · bougies {pas}", font=dict(size=12)))
+    fig.update_yaxes(title_text="RSI", title_font=dict(size=10), range=[0, 100], row=2, col=1)
+    fig.update_xaxes(tickformat="%d/%m %Hh", tickfont=dict(size=9))
+    return fig
+
+
 tab1, tab5, tab6, tab2, tab4 = st.tabs(["🔎 Scanner", "📈 Marché", "💼 Stratégies", "📊 Analyse", "🧪 Vérifier"])
 
 # ======================= SCANNER =======================
@@ -687,9 +727,9 @@ with tab6:
     if st.button("📉 Lancer le test RSI + divergence", key="rd_go", width="stretch"):
         bar = st.progress(0.0, text="Lecture des bougies 15 min sur 1 an…")
         try:
-            T_, live_, miss_, hist_ = rsidiv.run(data.parse_list(rd_list),
-                                                 progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
-            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, v=rsidiv.VERSION)
+            T_, live_, miss_, hist_, ex_ = rsidiv.run(data.parse_list(rd_list),
+                                                      progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
+            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION)
         except Exception as e:
             st.error(str(e)); st.session_state.res_rd = None
         bar.empty()
@@ -699,4 +739,14 @@ with tab6:
     elif RDs:
         with st.expander("📋 Texte à copier (RSI + divergence)", expanded=True):
             st.code(rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]), language=None)
+        P_ = rsidiv.losers(RDs["T"])
+        if len(P_) and RDs.get("ex"):
+            with st.expander("📈 Schémas des 10 trades perdants tirés au hasard (stop −5 %, objectif +2 %)", expanded=False):
+                st.caption("Haut : bougies 15 min (heure de Paris). Bande rose = bougie 1 h dont le RSI clôture sous 30. "
+                           "🔵 1 = creux 1 (RSI 15 min < 30) → 🟠 2 = creux 2 plus bas = divergence ; ▲ vert = achat à la clôture du creux 2. "
+                           "Lignes : objectif +2 % (vert), prix d'achat (gris), stop −5 % (rouge) ; ✖ = stop touché ; ◆ = plus haut avant le stop. "
+                           "Bas : RSI 15 min, avec le RSI qui monte du creux 1 au creux 2 (la divergence).")
+                for i_, r_ in enumerate(P_.itertuples(), 1):
+                    if i_ in RDs["ex"]:
+                        st.plotly_chart(_rd_chart(r_, RDs["ex"][i_], i_), width="stretch", config={"displayModeBar": False}, key=f"rd_ex_{i_}")
 

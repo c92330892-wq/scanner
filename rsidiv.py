@@ -24,7 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 7
+VERSION = 8
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -209,11 +209,23 @@ def _coin(sym, days):
                 live.append(dict(crypto=sym, signal=t0, état="RSI 1 h < 30 : surveiller une divergence 15 min",
                                  rsi1h_min=np.nanmin(r1v[known >= t0]), fin=t0 + pd.Timedelta(hours=48),
                                  vol=hv[mb].max() / vb if vb > 0 else np.nan, var=var, tend=up_at(idx[-1] + pd.Timedelta(minutes=15))))
-    return pd.DataFrame(rows), live, (idx[-1] - idx[0]).days
+    return pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15)
+
+
+def losers(T, n=10):
+    """Trades perdants tirés au hasard dans la version de base (stop −5 %, objectif +2 %) ; tirage fixe."""
+    P = T[(T["var"] == "base") & (T["m2"] == "stop")] if len(T) else T
+    return P.sample(min(n, len(P)), random_state=1).sort_values("t") if len(P) else P
+
+
+def exit_time(r):
+    """Ouverture de la bougie 15 min où le stop est touché (objectif +2 %)."""
+    return r.t + pd.Timedelta(minutes=15 * (4 * r.d2 - 1))
 
 
 def run(syms, days=DAYS, progress=None, workers=6):
-    parts, live, miss, hist, done = [], [], [], {}, 0
+    """Renvoie (trades, à surveiller, cryptos sans données, historique en jours, schémas des perdants tirés au hasard)."""
+    parts, live, miss, hist, done, dfs = [], [], [], {}, 0, {}
     with ThreadPoolExecutor(workers) as pool:
         futs = [(s, pool.submit(_coin, s, days)) for s in syms]
         for s, fu in futs:
@@ -224,14 +236,20 @@ def run(syms, days=DAYS, progress=None, workers=6):
             if out is None: miss.append(s)
             else:
                 if len(out[0]): parts.append(out[0])
-                live += out[1]; hist[s] = out[2]
+                live += out[1]; hist[s] = out[2]; dfs[s] = out[3]
             done += 1
             if progress: progress(done, len(futs))
     T = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
     if len(T):
         mid = T.t.min() + (T.t.max() - T.t.min()) / 2
         T["période"] = np.where(T.t < mid, "A", "B")
-    return T, pd.DataFrame(live), miss, hist
+    # bougies 15 min autour des perdants tirés au hasard (pour les schémas) : du creux 1 − 4 h à la sortie + 2 h
+    ex = {}
+    for i, r in enumerate(losers(T).itertuples(), 1):
+        d = dfs[r.crypto]
+        ex[i] = d[(d.index >= min(r.creux1, r.signal - pd.Timedelta(hours=1)) - pd.Timedelta(hours=4))
+                  & (d.index <= exit_time(r) + pd.Timedelta(hours=2))]
+    return T, pd.DataFrame(live), miss, hist, ex
 
 
 def _agg(X, col):
@@ -381,15 +399,14 @@ def report(V, live, miss, hist):
           f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {r.E:.6g} · stop {r.E * (1 - STOP):.6g} · résultat +{best * 100:.0f} % visé : "
           f"{r[col]:+.2f} % ({r['m' + col[1:]]})"]
     # 10 trades perdants tirés au hasard (tirage fixe : la liste ne change pas d'un affichage à l'autre)
-    P = T[T["m2"] == "stop"]
+    P = losers(V)
     if len(P):
-        P = P.sample(min(10, len(P)), random_state=1).sort_values("t")
         L += ["", f"10 TRADES PERDANTS AU HASARD (version de base : stop −5 %, objectif +2 %) · {len(T[T['m2'] == 'stop'])} perdants sur {T['m2'].isin(['stop', 'objectif']).sum()} trades terminés",
               "À vérifier sur TradingView (graphique Binance, Gate pour AERO), heure de Paris, heure = ouverture de la bougie. "
               "Le creux 1 (RSI 15 min < 30) peut être un peu avant le signal 1 h ; le creux 2 est la bougie d'achat - 15 min. "
-              "Le RSI de TradingView peut différer de 1 ou 2 points selon l'historique chargé."]
+              "Le RSI de TradingView peut différer de 1 ou 2 points selon l'historique chargé. Schémas : dans l'app, sous ce texte."]
         for i, r in enumerate(P.itertuples(), 1):
-            ts = r.t + pd.Timedelta(minutes=15 * (4 * r.d2 - 1))         # bougie où le stop est touché
+            ts = exit_time(r)                                              # bougie où le stop est touché
             L.append(f"{i}. {r.crypto} · RSI 1 h < 30 sur la bougie 1 h de {(r.signal - pd.Timedelta(hours=1)).tz_convert(TZ):%d/%m/%y %H:%M} (min {r.rsi1h_min:.0f}) · "
                      f"creux 1 {r.creux1.tz_convert(TZ):%d/%m %H:%M} à {_px(r.prix1)} (RSI {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} à {_px(r.prix2)} (RSI {r.rsi2:.0f}) · "
                      f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {_px(r.E)} · objectif {_px(r.E * 1.02)} · stop {_px(r.S)} touché le {ts.tz_convert(TZ):%d/%m %H:%M} "
