@@ -726,8 +726,8 @@ with tab6:
     # ---------- 📉 RSI 1 h < 30 + divergence 15 min ----------
     st.markdown("---")
     st.markdown("**📉 RSI 1 h sous 30 puis divergence haussière RSI en 15 min**")
-    st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min (creux 1 avec RSI < 30, "
-               "creux 2 plus bas avec RSI plus haut) → achat dès la clôture du creux 2. Stop −5 % ou sous le 2e creux, avec ou sans filtre moyenne 200 j, "
+    st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min sur les clôtures (creux 1 avec RSI < 30, "
+               "creux 2 dans les 4 h, plus bas ou au plus +0,5 %, RSI plus haut, sans RSI > 50 entre les deux) → achat dès la clôture du creux 2. Stop −5 % ou sous le 2e creux, avec ou sans filtre moyenne 200 j, "
                "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, et un stop suiveur (−1 %, remonté dès +0,5 %), pas de limite de temps. "
                "1 an de bougies 15 min, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes.")
     rd_list = st.text_input("Cryptos", value=rsidiv.DEFAULT, key="rd_list")
@@ -750,7 +750,7 @@ with tab6:
         if len(P_) and RDs.get("ex"):
             with st.expander("📈 Schémas des 10 trades perdants tirés au hasard (stop −5 %, objectif +2 %)", expanded=False):
                 st.caption("Haut : bougies 15 min (heure de Paris). Bande rose = bougie 1 h dont le RSI clôture sous 30. "
-                           "🔵 1 = creux 1 (RSI 15 min < 30) → 🟠 2 = creux 2 plus bas = divergence ; ▲ vert = achat à la clôture du creux 2. "
+                           "🔵 1 = clôture du creux 1 (RSI 15 min < 30) → 🟠 2 = clôture du creux 2 (plus bas ou au plus +0,5 %) = divergence ; ▲ vert = achat à la clôture du creux 2. "
                            "Lignes : objectif +2 % (vert), prix d'achat (gris), stop −5 % (rouge) ; ✖ = stop touché ; ◆ = plus haut avant le stop. "
                            "Bas : RSI 15 min (violet), avec le RSI qui monte du creux 1 au creux 2 (la divergence), et RSI 1 h (bleu épais, "
                            "valeur connue à la clôture de chaque heure).")
