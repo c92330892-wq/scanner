@@ -209,7 +209,9 @@ def _coin(sym, days):
                 live.append(dict(crypto=sym, signal=t0, état="RSI 1 h < 30 : surveiller une divergence 15 min",
                                  rsi1h_min=np.nanmin(r1v[known >= t0]), fin=t0 + pd.Timedelta(hours=48),
                                  vol=hv[mb].max() / vb if vb > 0 else np.nan, var=var, tend=up_at(idx[-1] + pd.Timedelta(minutes=15))))
-    return pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15)
+    # RSI 1 h pour les schémas : sur chaque bougie 15 min, le dernier RSI 1 h CONNU (heure clôturée) à son ouverture
+    r1k = pd.Series(r1v, index=known).reindex(idx, method="ffill").to_numpy()
+    return pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15, rsi1h=r1k)
 
 
 def losers(T, n=10):

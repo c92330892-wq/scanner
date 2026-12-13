@@ -112,7 +112,9 @@ def _rd_chart(r, d, i):
     d = d.copy(); d.index = d.index.tz_convert(tz)
     pas = "15 min"
     if len(d) > 480:                                       # trade long : bougies 1 h pour rester lisible
-        d = d.resample("1h").agg({"open": "first", "high": "max", "low": "min", "close": "last", "rsi": "last"}).dropna(); pas = "1 h"
+        ag = {"open": "first", "high": "max", "low": "min", "close": "last", "rsi": "last"}
+        if "rsi1h" in d: ag["rsi1h"] = "last"
+        d = d.resample("1h").agg(ag).dropna(subset=["close"]); pas = "1 h"
     T0, T1 = r.t.tz_convert(tz), ts.tz_convert(tz)
     c1, c2, sg = r.creux1.tz_convert(tz), r.creux2.tz_convert(tz), r.signal.tz_convert(tz)
     hi = d[(d.index >= T0) & (d.index <= T1)]
@@ -133,12 +135,17 @@ def _rd_chart(r, d, i):
     if len(hi):
         fig.add_trace(go.Scatter(x=[hi.high.idxmax()], y=[hi.high.max()], mode="markers+text", text=[f"+{r.x2:.2f} %"],
                                  textposition="top center", marker=dict(symbol="diamond", size=9, color="#7e57c2")), row=1, col=1)
-    fig.add_trace(go.Scatter(x=d.index, y=d.rsi, mode="lines", line=dict(color="#7e57c2", width=1.3)), row=2, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d.rsi, mode="lines", name="RSI 15 min", line=dict(color="#7e57c2", width=1.3)), row=2, col=1)
+    if "rsi1h" in d:                                       # RSI 1 h : marches d'escalier, valeur connue à la clôture de chaque heure
+        fig.add_trace(go.Scatter(x=d.index, y=d.rsi1h, mode="lines", name="RSI 1 h", line=dict(color="#1565c0", width=2.2, shape="hv")),
+                      row=2, col=1)
     fig.add_hline(y=30, line=dict(color="#999", dash="dot", width=1), row=2, col=1)
     fig.add_trace(go.Scatter(x=[c1, c2], y=[r.rsi1, r.rsi2], mode="lines+markers", line=dict(color="#ff9800", width=2),
                              marker=dict(size=9, color=["#2196f3", "#ff9800"])), row=2, col=1)
     fig.update_layout(height=470, showlegend=False, margin=dict(l=45, r=10, t=45, b=30), xaxis_rangeslider_visible=False,
                       title=dict(text=f"{i}. {r.crypto} · achat {T0:%d/%m/%y %H:%M}<br>stop touché {T1:%d/%m %H:%M} · bougies {pas}", font=dict(size=12)))
+    fig.add_annotation(text="<span style='color:#7e57c2'>RSI 15 min</span> · <span style='color:#1565c0'><b>RSI 1 h</b></span>",
+                       xref="paper", yref="paper", x=0, y=0.29, showarrow=False, xanchor="left", font=dict(size=10))
     fig.update_yaxes(title_text="RSI", title_font=dict(size=10), range=[0, 100], row=2, col=1)
     fig.update_xaxes(tickformat="%d/%m %Hh", tickfont=dict(size=9))
     return fig
@@ -745,7 +752,8 @@ with tab6:
                 st.caption("Haut : bougies 15 min (heure de Paris). Bande rose = bougie 1 h dont le RSI clôture sous 30. "
                            "🔵 1 = creux 1 (RSI 15 min < 30) → 🟠 2 = creux 2 plus bas = divergence ; ▲ vert = achat à la clôture du creux 2. "
                            "Lignes : objectif +2 % (vert), prix d'achat (gris), stop −5 % (rouge) ; ✖ = stop touché ; ◆ = plus haut avant le stop. "
-                           "Bas : RSI 15 min, avec le RSI qui monte du creux 1 au creux 2 (la divergence).")
+                           "Bas : RSI 15 min (violet), avec le RSI qui monte du creux 1 au creux 2 (la divergence), et RSI 1 h (bleu épais, "
+                           "valeur connue à la clôture de chaque heure).")
                 for i_, r_ in enumerate(P_.itertuples(), 1):
                     if i_ in RDs["ex"]:
                         st.plotly_chart(_rd_chart(r_, RDs["ex"][i_], i_), width="stretch", config={"displayModeBar": False}, key=f"rd_ex_{i_}")
