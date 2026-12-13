@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -104,7 +104,7 @@ with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_sta
 MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
 ML = "ma liste"
 
-tab1, tab5, tab2, tab4 = st.tabs(["🔎 Scanner", "📈 Marché", "📊 Analyse", "🧪 Vérifier"])
+tab1, tab5, tab6, tab2, tab4 = st.tabs(["🔎 Scanner", "📈 Marché", "💼 Stratégies", "📊 Analyse", "🧪 Vérifier"])
 
 # ======================= SCANNER =======================
 with tab1:
@@ -596,3 +596,46 @@ with tab5:
                                  "gagnants B": st.column_config.NumberColumn(format="%.0f %%")})
             with st.expander("📋 Texte à copier (étude complète)", expanded=True):
                 st.code(etude.report(ET["S"], ET["st"], ET["nr"], ET.get("stf")), language=None)
+
+
+# ======================= STRATÉGIES =======================
+with tab6:
+    st.markdown("**💼 Trois stratégies pour faire grossir un capital, testées sur ~6 ans puis appliquées aujourd'hui**")
+    st.caption("1. **Tendance de fond** (semaines à mois) : achat d'une clôture au plus haut de 50 jours si BTC est au-dessus de sa moyenne 200 j, "
+               "vente quand la clôture passe sous le plus bas des 20 derniers jours. · 2. **Rotation hebdomadaire** : chaque lundi, les 5 cryptos "
+               "les plus fortes sur 4 et 12 semaines, parts égales ; tout en liquide si BTC est sous sa moyenne 200 j. · 3. **Achat de panique** "
+               "(quelques jours) : après une journée à −15 % avec gros volume, ordre limite 3 % plus bas ; revente à +12 %, stop clôture −15 %, "
+               "5 jours max. Bougies journalières, achat au comptant, 0,1 % par ordre. Long : 1 à 3 minutes.")
+    c1, c2 = st.columns(2)
+    sg_risk = c1.selectbox("Risque par trade (stratégies 1 et 3)", [0.01, 0.02, 0.03], index=1, key="sg_risk",
+                           format_func=lambda r: f"{r * 100:.0f} % du capital" + (" (prudent)" if r == 0.01 else " (offensif)" if r == 0.03 else ""))
+    sg_cap = c2.number_input("Capital (€)", min_value=100.0, value=1000.0, step=100.0, key="sg_cap")
+    if st.button("💼 Lancer le test et le plan du jour", key="sg_go", width="stretch"):
+        bar = st.progress(0.0, text="Lecture des bougies journalières (~6 ans)…")
+        try:
+            P_, miss_ = strategies.load(progress=lambda i, n: bar.progress(i / n, text=f"Lecture… {i}/{n} cryptos"))
+            bar.progress(1.0, text="Simulation des 3 stratégies…")
+            st.session_state.res_sg = dict(P=P_, miss=miss_, R={}, v=strategies.VERSION)
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_sg = None
+        bar.empty()
+    SG = st.session_state.get("res_sg")
+    if SG and SG.get("v") != strategies.VERSION:
+        st.warning("⚠️ Données chargées avec une ancienne version : relance le test.")
+    elif SG:
+        if sg_risk not in SG["R"]:
+            with st.spinner("Simulation des 3 stratégies…"):
+                SG["R"][sg_risk] = strategies.run_all(SG["P"], risk=sg_risk)
+        R = SG["R"][sg_risk]
+        kv([(strategies.NAMES[s] if s in strategies.NAMES else lab, f"x{R[s]['stats']['mult']:.2f}",
+             f"pire baisse {R[s]['stats']['dd']:.0f} % · x5 en 6 mois {R[s]['stats']['x5']:.0f} % du temps")
+            for s, lab in (("s1", ""), ("s2", ""), ("s3", ""), ("mix", "Portefeuille 40/40/20"), ("btc", "BTC gardé"))])
+        Q = pd.DataFrame({lab: R[s]["eq"] for s, lab in (("s1", "1. Tendance"), ("s2", "2. Rotation"), ("s3", "3. Panique"),
+                                                           ("mix", "40/40/20"), ("btc", "BTC gardé"))})
+        fig = go.Figure([go.Scatter(x=Q.index, y=Q[c], name=c, mode="lines") for c in Q.columns])
+        fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), yaxis_type="log", yaxis_title="$ (départ 1000, échelle log)",
+                          legend=dict(orientation="h", y=-0.15))
+        st.plotly_chart(fig, width="stretch")
+        with st.expander("📋 Texte à copier (bilan + plan du jour)", expanded=True):
+            st.code(strategies.report(R, sg_cap, SG["miss"]), language=None)
+
