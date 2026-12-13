@@ -61,27 +61,58 @@ def base(df, F):
     return pos
 
 
-def trade(df, k, atr):
-    """Trade réaliste après le signal k. Renvoie (€ pour 10 € risqués, risque %, hausse max 24 h %)."""
-    o, h, l, c = (df[x].to_numpy(float) for x in ("open", "high", "low", "close"))
-    e = (o[k + 1] + (h[k + 1] - o[k + 1]) / 6) * (1 + COST / 100)        # ~10 min dans la bougie suivante
-    risk = float(np.clip(2 * atr, 3, 25)) if atr == atr else 10.0
+def manage(o, h, l, c, t0, e, risk, first_bar_up=True):
+    """Gère un trade ouvert dans la bougie t0 au prix e (frais compris). Le stop est vérifié avant l'objectif (prudent).
+    first_bar_up=False : dans la bougie d'entrée, on ne compte pas le haut (il a pu avoir lieu avant le remplissage).
+    Renvoie le résultat en % du prix d'entrée."""
     stop, half, top, got = e * (1 - risk / 100), False, e, 0.0
-    end = min(k + 73, len(c))
+    end = min(t0 + 72, len(c))
     ex = None
-    for t in range(k + 1, end):
-        if l[t] <= stop:                                                   # le stop d'abord (prudent)
-            px = min(stop, o[t]) if t > k + 1 else stop
+    for t in range(t0, end):
+        if l[t] <= stop:
+            px = min(stop, o[t]) if t > t0 else min(stop, e / (1 + COST / 100))
             ex = px * (1 - COST / 100); break
+        if t == t0 and not first_bar_up: continue
         if not half and h[t] >= e * (1 + 2 * risk / 100):
             got = 0.5 * (e * (1 + 2 * risk / 100) * (1 - COST / 100) / e - 1) * 100
             half, stop = True, max(stop, e)
         top = max(top, h[t])
         if half: stop = max(stop, top * (1 - 1.5 * risk / 100))
     if ex is None: ex = c[end - 1] * (1 - COST / 100)
-    pnl = got + (0.5 if half else 1.0) * (ex / e - 1) * 100
+    return got + (0.5 if half else 1.0) * (ex / e - 1) * 100
+
+
+def trade(df, k, atr):
+    """Achat au marché ~10 min après la clôture du signal k. Renvoie (€ pour 10 € risqués, risque %, hausse max 24 h %)."""
+    o, h, l, c = (df[x].to_numpy(float) for x in ("open", "high", "low", "close"))
+    e = (o[k + 1] + (h[k + 1] - o[k + 1]) / 6) * (1 + COST / 100)        # ~10 min dans la bougie suivante
+    risk = float(np.clip(2 * atr, 3, 25)) if atr == atr else 10.0
+    pnl = manage(o, h, l, c, k + 1, e, risk)
     up = (np.nanmax(h[k + 1:min(k + 25, len(c))]) / e - 1) * 100
     return pnl / risk * 10, risk, up
+
+
+WAIT = 12      # heures pendant lesquelles l'ordre limite reste posé
+ENTRIES = {"res": "au marché ~10 min après le signal",
+           "r50": f"ordre limite à mi-bougie du signal (repli de 50 %), posé {WAIT} h",
+           "r100": f"ordre limite à l'ouverture de la bougie du signal (repli de 100 %), posé {WAIT} h"}
+
+
+def pullback(df, k, frac, atr):
+    """Ordre limite posé après le signal k, au prix clôture − frac × (clôture − ouverture), pendant WAIT heures.
+    Stop sous le plus bas de la bougie du signal (moins ½ ATR), risque borné entre 2 et 25 %.
+    Renvoie (€ pour 10 € risqués, heures d'attente) ou (nan, nan) si l'ordre n'est pas rempli."""
+    o, h, l, c = (df[x].to_numpy(float) for x in ("open", "high", "low", "close"))
+    L = c[k] - frac * (c[k] - o[k])
+    a = atr if atr == atr else 2.0
+    for t in range(k + 1, min(k + 1 + WAIT, len(c))):
+        if l[t] <= L:
+            fill = min(L, o[t])                                            # ouverture sous l'ordre : rempli à l'ouverture
+            e = fill * (1 + COST / 100)
+            stop = l[k] * (1 - a / 200)
+            risk = float(np.clip((e - stop) / e * 100, 2, 25))
+            return manage(o, h, l, c, t, e, risk, first_bar_up=False) / risk * 10, t - k
+    return np.nan, np.nan
 
 
 def funding(sym, start_ms):
@@ -123,8 +154,10 @@ def run(n=300, days=365, progress=None, with_funding=True):
         for k in pos:
             x = F.iloc[k].to_dict()
             res, risk, up = trade(df, k, x["atr"])
+            r50, w50 = pullback(df, k, 0.5, x["atr"])
+            r100, w100 = pullback(df, k, 1.0, x["atr"])
             t = df.index[k]
-            x.update(crypto=r.crypto, t=t, res=res, risk=risk, up24=up,
+            x.update(crypto=r.crypto, t=t, res=res, r50=r50, r100=r100, w50=w50, w100=w100, risk=risk, up24=up,
                      age=(t - listed).total_seconds() / 86400 if listed is not None else 400.0,
                      fund=(fu.asof(t) if fu is not None and t >= fu.index[0] else np.nan),
                      futures=fst, heure=t.tz_convert(TZ).hour)
@@ -172,8 +205,13 @@ def _lab(iv):
     return f"{g(iv.left)} à {g(iv.right)}"
 
 
-def study(S):
-    """Pour chaque critère : le meilleur groupe sur A, et ce qu'il donne sur B. Puis la meilleure combinaison de 2-3 critères."""
+def study(S, col="res"):
+    """Pour chaque critère : le meilleur groupe sur A, et ce qu'il donne sur B. Puis la meilleure combinaison de 2-3 critères.
+    col = mode d'entrée (res, r50, r100) ; seuls les ordres remplis comptent, pondérés par heure entre eux."""
+    S = S[S[col].notna()].copy()
+    S["res"] = S[col]
+    S["w"] = 1 / S.groupby("t").t.transform("size")
+    if not len(S): return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     base_ = table(S.assign(tous="tous"), "tous")
     out = []
     conds = []
@@ -218,32 +256,40 @@ def streak(res):
     return worst, dd
 
 
-def text(S, base_, R, K, nread):
+def report(S, ST, nread):
+    """ST = {mode: (base_, R, K)}. Texte de l'étude : comparaison des 3 entrées, puis le détail des entrées sur repli."""
     f = lambda v, d=2: "–" if v is None or pd.isna(v) else f"{v:+.{d}f}"
+    n0 = lambda v: 0 if v != v else v
     L = [f"🔬 ÉTUDE DES DÉPARTS DE HAUSSE · {nread} cryptos · {S.t.min().tz_convert(TZ):%d/%m/%y} → {S.t.max().tz_convert(TZ):%d/%m/%y}",
-         "Signal de base : bougie 1 h ≥ +3 % avec volume ×3 (1 fois / 12 h / crypto). Trade : entrée ~10 min après, "
-         f"{COST} % par ordre, stop 2 × ATR (3-25 %), moitié à +2× le risque puis stop suiveur, 72 h max. € pour 10 € risqués. "
-         "A = 6 premiers mois (choix), B = 6 suivants (vérification). Signaux d'une même heure comptés pour 1.",
-         f"TOUS LES SIGNAUX : {len(S)} · A {f(base_['€ A'].iloc[0])} € ({base_['gagnants % A'].iloc[0]:.0f} % gagnants) · "
-         f"B {f(base_['€ B'].iloc[0])} € ({base_['gagnants % B'].iloc[0]:.0f} % gagnants)", "",
-         "MEILLEUR GROUPE DE CHAQUE CRITÈRE (choisi sur A) → résultat sur B · ✅ = tient sur A et B (au moins +0,3 € de mieux que tous les signaux, et B positif)"]
-    for _, r in R.iterrows():
-        lab, u = FEAT.get(r.critère, (r.critère, ""))
-        L.append(f"{'✅' if r.tient else '  '} {lab} {r.groupe}{(' ' + u) if u else ''} : A {f(r['€ A'])} € ({r['n A']:.0f} signaux) · "
-                 f"B {f(r['€ B'])} € ({r['n B']:.0f} signaux, {r['gagnants % B']:.0f} % gagnants)")
-    if len(K):
-        L += ["", "COMBINAISONS (choisies sur A, vérifiées sur B)"]
-        for _, r in K.iterrows():
-            L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants)")
-        # la meilleure sur A : série de pertes sur B
-        best = K.iloc[0]
-        L.append(f"Meilleure combinaison sur A, jugée sur B : {f(best['€ B'])} € par trade · pire série {best.série_B:.0f} pertes "
-                 f"d'affilée · pire baisse cumulée {best.baisse_B:.0f} €.")
-    FA = table(S, "famille")
-    L += ["", "PAR FAMILLE"] + [f"• {i} : A {f(r['€ A'])} € ({r['n A'] if r['n A'] == r['n A'] else 0:.0f}) · B {f(r['€ B'])} € ({r['n B'] if r['n B'] == r['n B'] else 0:.0f})"
-                                for i, r in FA.iterrows()]
-    B = S[S["période"] == "B"].sort_values("t")
-    w, dd = streak(B.res)
-    L.append(f"\nSur B, en prenant TOUS les signaux : pire série de {w} pertes d'affilée, pire baisse cumulée {dd:.0f} € "
-             "(10 € risqués par trade, sans limite de trades simultanés).")
+         "Signal : bougie 1 h ≥ +3 % avec volume ×3 (1 fois / 12 h / crypto). "
+         f"{COST} % par ordre. Au marché : stop 2 × ATR (3-25 %). Sur repli : stop sous le plus bas de la bougie du signal (−½ ATR, 2-25 %). "
+         "Moitié vendue à +2× le risque puis stop suiveur, 72 h max. € pour 10 € risqués. "
+         "A = 6 premiers mois (choix), B = 6 suivants (vérification). Signaux d'une même heure comptés pour 1.", "",
+         "COMPARAISON DES ENTRÉES"]
+    for col, lab in ENTRIES.items():
+        b_ = ST[col][0]
+        filled = S[col].notna().mean() * 100
+        wt = S["w" + col[1:]].median() if col != "res" else np.nan
+        L.append(f"• {lab} : rempli {filled:.0f} %" + (f" (attente médiane {wt:.0f} h)" if wt == wt else "") + " · "
+                 + (f"A {f(b_['€ A'].iloc[0])} € ({b_['gagnants % A'].iloc[0]:.0f} % gagnants) · B {f(b_['€ B'].iloc[0])} € "
+                    f"({b_['gagnants % B'].iloc[0]:.0f} % gagnants)" if len(b_) else "aucun trade"))
+    for col in ("r50", "r100"):
+        b_, R, K = ST[col]
+        if not len(b_): continue
+        Sx = S[S[col].notna()].assign(res=lambda d: d[col])
+        L += ["", f"━━ ENTRÉE {ENTRIES[col].upper()} ━━",
+              "Meilleur groupe de chaque critère (choisi sur A) → B · ✅ = tient sur A et B (+0,3 € de mieux que toutes les entrées, et B positif)"]
+        for _, r in R.iterrows():
+            lab, u = FEAT.get(r.critère, (r.critère, ""))
+            L.append(f"{'✅' if r.tient else '  '} {lab} {r.groupe}{(' ' + u) if u else ''} : A {f(r['€ A'])} € ({r['n A']:.0f}) · "
+                     f"B {f(r['€ B'])} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants)")
+        if len(K):
+            L.append("Combinaisons (choisies sur A, vérifiées sur B) :")
+            for _, r in K.head(5).iterrows():
+                L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants) "
+                         f"· pire série {r.série_B:.0f} pertes")
+        FA = table(Sx.assign(w=1 / Sx.groupby("t").t.transform("size")), "famille")
+        L += ["Par famille :"] + [f"• {i} : A {f(r['€ A'])} € ({n0(r['n A']):.0f}) · B {f(r['€ B'])} € ({n0(r['n B']):.0f})" for i, r in FA.iterrows()]
+        w, dd = streak(Sx[Sx["période"] == "B"].sort_values("t").res)
+        L.append(f"Sur B, toutes les entrées remplies : pire série {w} pertes d'affilée · pire baisse cumulée {dd:.0f} €.")
     return "\n".join(L)

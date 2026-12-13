@@ -554,8 +554,8 @@ with tab5:
         # ---------- 🔬 Étude complète des départs de hausse ----------
         st.markdown("---")
         st.markdown("**🔬 Étude complète : quels critères, visibles AVANT l'entrée, donnent un résultat positif ?**")
-        st.caption("Tous les départs de hausse de l'année (bougie 1 h ≥ +3 % avec volume ×3), pumps ou pas. Trade réaliste : entrée ~10 min "
-                   f"après, {etude.COST} % par ordre, stop selon la volatilité, moitié vendue à +2× le risque puis stop suiveur. "
+        st.caption("Tous les départs de hausse de l'année (bougie 1 h ≥ +3 % avec volume ×3), pumps ou pas. Trois entrées comparées : au marché ~10 min "
+                   f"après, ou ordre limite sur repli (mi-bougie, ouverture de la bougie) ; {etude.COST} % par ordre, stop, moitié vendue à +2× le risque puis stop suiveur. "
                    "Critères choisis sur les 6 premiers mois, vérifiés sur les 6 suivants. Long : 3 à 8 minutes.")
         if st.button("🔬 Lancer l'étude", key="et_go", width="stretch"):
             bar = st.progress(0.0, text="Lecture des bougies 1 h sur 12 mois…")
@@ -564,15 +564,18 @@ with tab5:
                                            progress=lambda i, n: bar.progress(i / n, text=f"Lecture des bougies… {i}/{n}"))
                 if not len(S_): raise RuntimeError("Aucun signal : données indisponibles.")
                 bar.progress(1.0, text="Calcul des critères…")
-                st.session_state.res_et = dict(S=S_, nr=nr_, miss=miss_, st=etude.study(S_))
+                st.session_state.res_et = dict(S=S_, nr=nr_, miss=miss_, st={c: etude.study(S_, c) for c in etude.ENTRIES})
             except Exception as e:
                 st.error(str(e)); st.session_state.res_et = None
             bar.empty()
         ET = st.session_state.get("res_et")
-        if ET:
-            b_, R_, K_ = ET["st"]
-            kv([("Signaux", f"{len(ET['S'])}", f"{ET['nr']} cryptos"), ("Tous · A", f"{b_['€ A'].iloc[0]:+.2f} €", "6 premiers mois"),
-                ("Tous · B", f"{b_['€ B'].iloc[0]:+.2f} €", "6 derniers mois")])
+        if ET and isinstance(ET.get("st"), dict):
+            kv([(f"{'Au marché' if c == 'res' else 'Repli 50 %' if c == 'r50' else 'Repli 100 %'} · B",
+                 f"{ET['st'][c][0]['€ B'].iloc[0]:+.2f} €" if len(ET["st"][c][0]) else "–",
+                 f"A {ET['st'][c][0]['€ A'].iloc[0]:+.2f} € · rempli {ET['S'][c].notna().mean() * 100:.0f} %" if len(ET["st"][c][0]) else "")
+                for c in etude.ENTRIES])
+            et_m = st.radio("Entrée", list(etude.ENTRIES), format_func=lambda c: etude.ENTRIES[c], key="et_m")
+            b_, R_, K_ = ET["st"][et_m]
             if len(R_):
                 st.markdown("**Meilleur groupe de chaque critère** (✅ = tient sur les deux périodes)")
                 st.dataframe(pd.DataFrame({"": R_.tient.map({True: "✅", False: ""}),
@@ -583,4 +586,4 @@ with tab5:
                                  "€ A": st.column_config.NumberColumn(format="%+.2f €"), "€ B": st.column_config.NumberColumn(format="%+.2f €"),
                                  "gagnants B": st.column_config.NumberColumn(format="%.0f %%")})
             with st.expander("📋 Texte à copier (étude complète)", expanded=True):
-                st.code(etude.text(ET["S"], b_, R_, K_, ET["nr"]), language=None)
+                st.code(etude.report(ET["S"], ET["st"], ET["nr"]), language=None)
