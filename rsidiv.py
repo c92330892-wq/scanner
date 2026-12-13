@@ -245,7 +245,7 @@ def report(V, live, miss, hist):
     col = f"r{int(round(best * 100))}"
     # variantes : comparées en € pour 10 € risqués (le stop « creux » est plus court, donc la position plus grosse)
     L += ["", "VARIANTES (€ gagnés ou perdus par trade pour 10 € risqués, frais compris ; ✅ = positif sur A et B, ⭐ = B positif même au bas de la marge)"]
-    bv, bvt, bvm = "base", best, -1e9
+    bv, bvt, bvm = None, best, -1e9
     for var, lab in VARS.items():
         X = V[V["var"] == var]
         if not len(X): L.append(f"• {lab} : aucun trade"); continue
@@ -259,10 +259,11 @@ def report(V, live, miss, hist):
             fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants, {A['n']})" if A["n"] else "pas de trade"
             fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
             L.append(f"   {flag} +{k} % : A {fa} · B {fb}")
-            if ok and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]   # seulement si B confirme
     nt = V[V["var"] == "base"].groupby("crypto").tend.any()
     if (~nt).any(): L.append("   (jamais au-dessus de la moyenne 200 j pendant les signaux, ou moins de 200 j d'historique : " + ", ".join(nt[~nt].index) + ")")
-    L.append(f"→ Meilleure sur A : {VARS[bv]}, objectif +{bvt * 100:.0f} % (à juger sur B ci-dessus).")
+    if bv: L.append(f"→ Retenue (positive sur A et B, la meilleure sur A) : {VARS[bv]}, objectif +{bvt * 100:.0f} %.")
+    else: L.append("→ Aucune variante n'est positive à la fois sur A et sur B : ne pas trader ce signal.")
     L += ["", f"PLUS LE RSI 1 H EST BAS, MIEUX C'EST ? (objectif +{best * 100:.0f} %, choisi sur A)"]
     T["_z"] = pd.cut(T.rsi1h_min, [-1, 20, 25, 30], labels=["RSI 1 h ≤ 20", "20 à 25", "25 à 30"])
     for z, X in T.groupby("_z", observed=True):
@@ -286,7 +287,7 @@ def report(V, live, miss, hist):
           f"à {r.prix1:.6g} (RSI 15 min {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} à {r.prix2:.6g} (RSI 15 min {r.rsi2:.0f}) · "
           f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {r.E:.6g} · stop {r.E * (1 - STOP):.6g} · résultat +{best * 100:.0f} % visé : "
           f"{r[col]:+.2f} % ({r['m' + col[1:]]})"]
-    lv = live[live["var"] == bv] if len(live) else live
+    lv = live[live["var"] == bv] if bv and len(live) else live.iloc[0:0]
     if len(lv):
         L += ["", f"AUJOURD'HUI (variante {VARS[bv]}, objectif +{bvt * 100:.0f} %)"]
         for x in lv.itertuples():
