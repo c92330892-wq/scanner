@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 11
+VERSION = 12
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -202,10 +202,15 @@ def _coin(sym, days):
                 r = dict(info, t=idx[f], E=E, S=S, risque=risk)
                 for t, x in X.items():
                     k = _k(t)
-                    r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = (x[0], x[1], (x[2] - f + 1) / 4) if x else (np.nan, "en cours", np.nan)
+                    # durée en heures, de l'ouverture de l'achat à la clôture de la bougie de sortie (heures réelles)
+                    r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = ((x[0], x[1], (idx[x[2]] - idx[f]).total_seconds() / 3600 + 0.25) if x
+                                                          else (np.nan, "en cours", np.nan))
                     r[f"e{k}"] = r[f"r{k}"] / risk * 10            # € pour 10 € risqués
-                    if x:                                          # plus haut atteint entre l'achat et la sortie (inclus)
-                        r[f"x{k}"] = (h[f:x[2] + 1].max() / E - 1) * 100
+                    if x:
+                        r[f"z{k}"] = idx[x[2]]                     # heure (ouverture) de la bougie de sortie
+                        # plus haut atteint AVANT la sortie : bougie de sortie exclue si c'est un stop (son haut peut venir après)
+                        hx = h[f:x[2] + 1] if x[1] == "objectif" or x[2] == f else h[f:x[2]]
+                        r[f"x{k}"] = (hx.max() / E - 1) * 100
                 rows.append(r)
                 if any(x is None for x in X.values()):
                     live.append(dict(info, état="en cours", t=idx[f], E=E, S=S)); busy_until = n
@@ -230,8 +235,8 @@ def losers(T, n=10):
 
 
 def exit_time(r):
-    """Ouverture de la bougie 15 min où le stop est touché (objectif +2 %)."""
-    return r.t + pd.Timedelta(minutes=15 * (4 * r.d2 - 1))
+    """Ouverture de la bougie 15 min où le stop est touché (objectif +2 %) : heure réelle, même s'il manque des bougies."""
+    return r.z2
 
 
 def run(syms, days=DAYS, progress=None, workers=6):
