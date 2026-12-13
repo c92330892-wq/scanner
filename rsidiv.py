@@ -6,7 +6,7 @@ Les creux se lisent sur les CLÔTURES des bougies 15 min (comme le trader les tr
 - creux 1 : APRÈS la clôture 1 h sous 30, bougie 15 min avec un RSI 15 min < 30, clôture plus basse que les 3 d'avant et
   pas plus basse que la suivante ;
 - creux 2 : de 30 min à 4 h après, la clôture la plus basse depuis le creux 1, au plus 0,5 % au-dessus de celle du
-  creux 1 (ou plus bas), avec un RSI 15 min plus haut qu'au creux 1 ; entre les deux, le RSI 15 min ne dépasse pas 50 ;
+  creux 1 (ou plus bas), avec un RSI 15 min d'au moins 3 points plus haut qu'au creux 1 ; entre les deux, le RSI 15 min ne dépasse pas 50 ;
 - achat dès la clôture de la bougie du creux 2 (= ouverture de la suivante). Une entrée par épisode.
 Sortie : objectif +2 / +3 / +4 / +5 % (ordre limite) ou stop −5 % (alarme puis vente au marché ; un gap sous le stop sort à
 l'ouverture), sans limite de temps : on reste en position tant que ni l'un ni l'autre n'est touché. Dans une bougie, le stop
@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 10
+VERSION = 11
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -38,6 +38,7 @@ PIV = 3               # creux 1 : clôture plus basse que les 3 d'avant (et pas 
 GAP = (2, 16)         # creux 2 : de 30 min (au plus tôt possible) à 4 h après le creux 1
 TOL = 0.005           # creux 2 : clôture au plus 0,5 % au-dessus de celle du creux 1
 RSI_ENTRE = 50        # entre les deux creux, le RSI 15 min ne dépasse pas 50
+RSI_ECART = 3         # RSI 15 min au creux 2 : au moins 3 points au-dessus de celui du creux 1
 RSI_C1 = 30           # RSI 15 min au creux 1 : en survente
 MIN_N = 30
 TZ = "Europe/Paris"
@@ -145,7 +146,7 @@ def _coin(sym, days):
         if (i, lo) in _dv: return _dv[i, lo]
         best, m, rm = -1, np.inf, -np.inf                    # m, rm : clôture min et RSI max des bougies entre j et i
         for j in range(i - 1, max(i - GAP[1], lo, 0) - 1, -1):
-            if j <= i - GAP[0] and c1[j] and c[i] < m and c[i] <= c[j] * (1 + TOL) and r15[j] < r15[i] \
+            if j <= i - GAP[0] and c1[j] and c[i] < m and c[i] <= c[j] * (1 + TOL) and r15[i] >= r15[j] + RSI_ECART \
                     and (best < 0 or r15[j] < r15[best]):
                 best = j
             m, rm = min(m, c[j]), max(rm, r15[j])
@@ -303,7 +304,7 @@ def report(V, live, miss, hist):
     a, b = T.t.min().tz_convert(TZ), T.t.max().tz_convert(TZ)
     L = [f"📉 RSI 1 h < 30 + DIVERGENCE 15 MIN · {T.crypto.nunique()} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y} · {len(T)} trades (version de base)",
          "Signal : clôture 1 h avec RSI < 30, PUIS dans les 48 h une divergence haussière RSI 15 min, sur les clôtures : creux 1 (après le signal) "
-         "avec RSI 15 min < 30, puis creux 2 de 30 min à 4 h après, plus bas ou au plus +0,5 %, avec un RSI plus haut et sans RSI > 50 entre les deux "
+         "avec RSI 15 min < 30, puis creux 2 de 30 min à 4 h après, plus bas ou au plus +0,5 %, avec un RSI d'au moins 3 points plus haut et sans RSI > 50 entre les deux "
          "→ achat dès la clôture de la bougie du creux 2. Stop −5 %, objectif +2 à +5 % (ordre limite), "
          "pas de limite de temps (en position tant que ni l'un ni l'autre n'est touché). 0,1 % par ordre. "
          "A = 1re moitié (choix), B = 2de moitié (vérification).",
