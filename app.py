@@ -645,14 +645,17 @@ with tab6:
     st.markdown("**⚡ Gain quotidien : entrées sur niveaux, et quelle prise de bénéfices laisse le mieux courir les gains ?**")
     st.caption("Entrées : repli Fibonacci 0,618 d'une impulsion, retour dans un FVG 4 h, mèche sous le plus bas de la veille. "
                "10 sorties comparées : objectif fixe, extension 1,618, PDH / PWH / PMH, FVG 4 h baissier, stops suiveurs (ATR, rendre 23,6 / 38,2 / 50 % "
-               "de la hausse), cassure de tendance 4 h, mixte. Bougies 1 h sur 1 an, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. "
-               "Long : 3 à 10 minutes.")
-    qd_risk = st.selectbox("Risque par trade (capital de 1000 $, gains réinvestis)", [0.01, 0.02, 0.03], index=1, key="qd_risk",
+               "de la hausse), cassure de tendance 4 h, mixte. Bougies 1 h sur 1 ou 3 ans, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. "
+               "Long : 3 à 10 minutes (3 ans : jusqu’à 30 minutes).")
+    q1, q2 = st.columns(2)
+    qd_risk = q1.selectbox("Risque par trade (capital de 1000 $, gains réinvestis)", [0.01, 0.02, 0.03], index=1, key="qd_risk",
                            format_func=lambda r: f"{r * 100:.0f} %")
+    qd_days = q2.selectbox("Période", [365, 1095], key="qd_days",
+                           format_func=lambda d: "1 an" if d == 365 else "3 ans (plusieurs phases de marché, ~3× plus long)")
     if st.button("⚡ Lancer l'étude gain quotidien", key="qd_go", width="stretch"):
-        bar = st.progress(0.0, text="Lecture des bougies 1 h sur 1 an…")
+        bar = st.progress(0.0, text=f"Lecture des bougies 1 h sur {qd_days // 365} an(s)…")
         try:
-            S_, pend_, nr_, miss_ = quotidien.run(progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
+            S_, pend_, nr_, miss_ = quotidien.run(days=qd_days, progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
             if not len(S_): raise RuntimeError("Aucun trade : données indisponibles.")
             st.session_state.res_qd = dict(S=S_, pend=pend_, nr=nr_, miss=miss_, T=quotidien.table(S_), v=quotidien.VERSION)
         except Exception as e:

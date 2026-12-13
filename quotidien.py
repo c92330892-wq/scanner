@@ -348,6 +348,10 @@ def best(T):
     return X.iloc[0] if len(X) else None
 
 
+def _px(v):
+    return "–" if not np.isfinite(v) else np.format_float_positional(v, precision=4, unique=False, fractional=False, trim="-")
+
+
 def _f(x):
     return "–" if not np.isfinite(x) else f"{x:+.2f}"
 
@@ -373,7 +377,9 @@ def report(S, T, pend, nread, risk=0.02):
         parts = []
         for flt, fl in FILTERS.items():
             X = T[(T.entrée == typ) & (T.filtre == flt) & T.ok]
-            if not len(X): continue
+            if not len(X):
+                Y = T[(T.entrée == typ) & (T.filtre == flt)]
+                parts.append(f"{fl} → pas assez de trades (A {Y['n A'].max():.0f} / B {Y['n B'].max():.0f})"); continue
             r = X.sort_values("m A", ascending=False).iloc[0]
             parts.append(f"{fl} → {EXITS[r.sortie].split(' (')[0]} : A {_f(r['m A'])} € · B {_f(r['m B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f})")
         L.append(f"• {typ} : " + (" | ".join(parts) if parts else "pas assez de trades"))
@@ -398,7 +404,7 @@ def report(S, T, pend, nread, risk=0.02):
         Pd = _sel(pend, bst.entrée, bst.filtre)
         L += ["", f"ORDRES EN COURS SELON LE MEILLEUR CHOIX ({len(Pd)})"]
         for p in Pd.itertuples():
-            if p.type == "pdl": L.append(f"• {p.crypto} : acheter au marché (vers {p.prix:.4g}) · stop {p.stop:.4g}")
-            else: L.append(f"• {p.crypto} : ordre limite {p.limite:.4g} jusqu'au {p.expire.tz_convert(TZ):%d/%m %H h} · stop {p.stop:.4g}")
+            if p.type == "pdl": L.append(f"• {p.crypto} : acheter au marché (vers {_px(p.prix)}) · stop {_px(p.stop)}")
+            else: L.append(f"• {p.crypto} : ordre limite {_px(p.limite)} jusqu'au {p.expire.tz_convert(TZ):%d/%m %H h} · stop {_px(p.stop)}")
         L.append(f"  sortie : {EXITS[bst.sortie]}")
     return "\n".join(L)
