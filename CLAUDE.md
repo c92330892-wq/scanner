@@ -17,5 +17,4 @@
 ## Format des réponses
 - En français, simple et court : verdict, Pourquoi (3-5 points), Niveaux, Pour toi.
 - Résultats en % ou en € pour 10 € risqués (jamais « R »).
-- Contraintes : ordres au marché et limites seulement (stop = alarme TradingView puis vente au marché), plateformes conformes MiCA,
-  pas de surveillance la nuit.
+- Contraintes : ordres au marché et limites seulement (stop = alarme TradingView puis vente au marché), plateformes conformes MiCA.
