@@ -556,12 +556,14 @@ with tab5:
         st.markdown("**🔬 Étude complète : quels critères, visibles AVANT l'entrée, donnent un résultat positif ?**")
         st.caption("Tous les départs de hausse de l'année (bougie 1 h ≥ +3 % avec volume ×3), pumps ou pas. Trois entrées comparées : au marché ~10 min "
                    f"après, ou ordre limite sur repli (mi-bougie, ouverture de la bougie) ; {etude.COST} % par ordre, stop, moitié vendue à +2× le risque puis stop suiveur. "
-                   "Critères choisis sur les 6 premiers mois, vérifiés sur les 6 suivants. Long : 3 à 8 minutes.")
+                   "Critères choisis sur la 1re moitié de la période, vérifiés sur la 2de. Long : 3 à 15 minutes (5 min = le plus long).")
+        et_tf = st.radio("Unité de temps", list(etude.TFS), index=1, horizontal=True, key="et_tf",
+                         format_func=lambda u: f"{u} · {etude.TFS[u][1]} jours · signal +{etude.TFS[u][2]:g} % et volume ×{etude.TFS[u][3]:g}")
         if st.button("🔬 Lancer l'étude", key="et_go", width="stretch"):
             bar = st.progress(0.0, text="Lecture des bougies 1 h sur 12 mois…")
             try:
-                S_, nr_, miss_ = etude.run(int(st.session_state.get("pp_n", 300)), 365,
-                                           progress=lambda i, n: bar.progress(i / n, text=f"Lecture des bougies… {i}/{n}"))
+                S_, nr_, miss_ = etude.run(int(st.session_state.get("pp_n", 300)), tf=et_tf,
+                                           progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
                 if not len(S_): raise RuntimeError("Aucun signal : données indisponibles.")
                 bar.progress(1.0, text="Calcul des critères…")
                 st.session_state.res_et = dict(S=S_, nr=nr_, miss=miss_, st={c: etude.study(S_, c) for c in etude.ENTRIES})

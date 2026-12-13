@@ -17,56 +17,61 @@ import data
 from setups import rsi
 
 TZ = "Europe/Paris"
+TFS = {   # unité : (bougies par heure, jours étudiés, hausse min de la bougie %, volume min ×, durée max du trade en h)
+    "1h": (1, 365, 3.0, 3.0, 72), "15m": (4, 180, 2.0, 4.0, 24), "5m": (12, 90, 1.5, 5.0, 24)}
 COST = 0.1            # % par ordre (frais + slippage)
 MIN_N = 60            # signaux minimum (pondérés) par groupe et par période
 FEAT = {   # nom : (libellé, unité)
-    "vol6": ("volume des 6 h d'avant", "×"), "volk": ("volume de la bougie signal", "×"), "retk": ("hausse de la bougie signal", "%"),
+    "vol6": ("volume des 6 h d'avant", "×"), "vol1": ("volume de l'heure d'avant", "×"), "volk": ("volume de la bougie signal", "×"), "retk": ("hausse de la bougie signal", "%"),
     "rs7": ("force contre BTC sur 7 j", "pts"), "vs90": ("écart au plus haut 90 j", "%"), "comp": ("range 14 j / range habituel", "×"),
-    "tend30": ("tendance 30 j", "%"), "atr": ("volatilité 1 h (ATR)", "%"), "rsi": ("RSI 1 h", ""), "achats": ("achats au marché (Binance)", "%"),
+    "tend30": ("tendance 30 j", "%"), "atr": ("volatilité d'une bougie (ATR)", "%"), "rsi": ("RSI de l'unité", ""), "achats": ("achats au marché (Binance)", "%"),
     "liq": ("volume moyen par jour (30 j)", "M$"), "age": ("âge de cotation", "j"), "btc24": ("BTC 24 h", "%"), "btc4": ("BTC 4 h", "%"),
     "fund": ("funding (dernier connu)", "%"), "simul": ("cryptos allumées la même heure", ""), "heure": ("heure de Paris", "h")}
 
 
-def features(df, btc):
-    """Critères par bougie (passé seulement, bougie k incluse puisqu'elle est clôturée)."""
+def features(df, btc, bh=1):
+    """Critères par bougie (passé seulement, bougie k incluse puisqu'elle est clôturée). bh = bougies par heure."""
     o, h, l, c, v = (df[k] for k in ("open", "high", "low", "close", "vol_usd"))
-    med = v.shift(1).rolling(720, min_periods=168).median()
+    H = lambda x: int(x * bh)
+    med = v.shift(1).rolling(H(720), min_periods=H(168)).median()
     F = pd.DataFrame(index=df.index)
-    F["vol6"] = v.shift(1).rolling(6).mean() / med
+    F["vol6"] = v.shift(1).rolling(H(6)).mean() / med
+    F["vol1"] = v.shift(1).rolling(H(1)).mean() / med if bh > 1 else np.nan       # l'heure juste avant (15 / 5 min)
     F["volk"] = v / med
     F["retk"] = (c / o - 1) * 100
     b = btc.close.reindex(df.index, method="ffill") if btc is not None else pd.Series(np.nan, index=df.index)
-    F["rs7"] = (c.pct_change(168) - b.pct_change(168)) * 100
-    F["vs90"] = (c / h.rolling(2160, min_periods=336).max() - 1) * 100
-    r14 = h.rolling(336).max() / l.rolling(336).min() - 1
-    F["comp"] = r14 / r14.shift(336).rolling(2160, min_periods=720).median()
-    F["tend30"] = c.pct_change(720) * 100
+    F["rs7"] = (c.pct_change(H(168)) - b.pct_change(H(168))) * 100
+    F["vs90"] = (c / h.rolling(H(2160), min_periods=H(336)).max() - 1) * 100
+    r14 = h.rolling(H(336)).max() / l.rolling(H(336)).min() - 1
+    F["comp"] = r14 / r14.shift(H(336)).rolling(H(2160), min_periods=H(720)).median()
+    F["tend30"] = c.pct_change(H(720)) * 100
     tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
     F["atr"] = tr.rolling(14).mean() / c * 100
     F["rsi"] = rsi(c)
     F["achats"] = df["buy_usd"] / v * 100 if "buy_usd" in df else np.nan
-    F["liq"] = v.shift(1).rolling(720, min_periods=168).mean() * 24 / 1e6
-    F["btc24"] = b.pct_change(24) * 100
-    F["btc4"] = b.pct_change(4) * 100
+    F["liq"] = v.shift(1).rolling(H(720), min_periods=H(168)).mean() * 24 * bh / 1e6
+    F["btc24"] = b.pct_change(H(24)) * 100
+    F["btc4"] = b.pct_change(H(4)) * 100
     return F
 
 
-def base(df, F):
-    """Signal de base : bougie ≥ +3 % avec volume ≥ ×3, une fois par 12 h. Positions dans df."""
-    m = ((F.retk >= 3) & (F.volk >= 3)).to_numpy().copy()
-    m[:336] = False
+def base(df, F, tf="1h"):
+    """Signal de base : bougie ≥ +X % avec volume ≥ ×Y (selon l'unité), une fois par 12 h. Positions dans df."""
+    bh, _d, rmin, vmin, hold = TFS[tf]
+    m = ((F.retk >= rmin) & (F.volk >= vmin)).to_numpy().copy()
+    m[:336 * bh] = False
     pos, last = [], -10 ** 9
     for p in np.flatnonzero(m):
-        if p - last >= 12 and p < len(df) - 2: pos.append(p); last = p
+        if p - last >= 12 * bh and p < len(df) - 4: pos.append(p); last = p
     return pos
 
 
-def manage(o, h, l, c, t0, e, risk, first_bar_up=True):
+def manage(o, h, l, c, t0, e, risk, first_bar_up=True, hold=72):
     """Gère un trade ouvert dans la bougie t0 au prix e (frais compris). Le stop est vérifié avant l'objectif (prudent).
     first_bar_up=False : dans la bougie d'entrée, on ne compte pas le haut (il a pu avoir lieu avant le remplissage).
     Renvoie le résultat en % du prix d'entrée."""
     stop, half, top, got = e * (1 - risk / 100), False, e, 0.0
-    end = min(t0 + 72, len(c))
+    end = min(t0 + hold, len(c))
     ex = None
     for t in range(t0, end):
         if l[t] <= stop:
@@ -82,13 +87,17 @@ def manage(o, h, l, c, t0, e, risk, first_bar_up=True):
     return got + (0.5 if half else 1.0) * (ex / e - 1) * 100
 
 
-def trade(df, k, atr):
-    """Achat au marché ~10 min après la clôture du signal k. Renvoie (€ pour 10 € risqués, risque %, hausse max 24 h %)."""
+def trade(df, k, atr, tf="1h"):
+    """Achat au marché 10 min après la clôture du signal k. Renvoie (€ pour 10 € risqués, risque %, hausse max 24 h %)."""
+    bh, _d, _r, _v, hold = TFS[tf]
     o, h, l, c = (df[x].to_numpy(float) for x in ("open", "high", "low", "close"))
-    e = (o[k + 1] + (h[k + 1] - o[k + 1]) / 6) * (1 + COST / 100)        # ~10 min dans la bougie suivante
+    tfm = 60 // bh
+    d, fr = 10 // tfm, (10 % tfm) / tfm          # bougies entières puis fraction de bougie avant l'entrée
+    t0 = k + 1 + d
+    e = (o[t0] + (h[t0] - o[t0]) * fr) * (1 + COST / 100)
     risk = float(np.clip(2 * atr, 3, 25)) if atr == atr else 10.0
-    pnl = manage(o, h, l, c, k + 1, e, risk)
-    up = (np.nanmax(h[k + 1:min(k + 25, len(c))]) / e - 1) * 100
+    pnl = manage(o, h, l, c, t0, e, risk, first_bar_up=True, hold=hold * bh)
+    up = (np.nanmax(h[t0:min(t0 + 24 * bh, len(c))]) / e - 1) * 100
     return pnl / risk * 10, risk, up
 
 
@@ -98,20 +107,21 @@ ENTRIES = {"res": "au marché ~10 min après le signal",
            "r100": f"ordre limite à l'ouverture de la bougie du signal (repli de 100 %), posé {WAIT} h"}
 
 
-def pullback(df, k, frac, atr):
+def pullback(df, k, frac, atr, tf="1h"):
     """Ordre limite posé après le signal k, au prix clôture − frac × (clôture − ouverture), pendant WAIT heures.
     Stop sous le plus bas de la bougie du signal (moins ½ ATR), risque borné entre 2 et 25 %.
     Renvoie (€ pour 10 € risqués, heures d'attente) ou (nan, nan) si l'ordre n'est pas rempli."""
+    bh, _d, _r, _v, hold = TFS[tf]
     o, h, l, c = (df[x].to_numpy(float) for x in ("open", "high", "low", "close"))
     L = c[k] - frac * (c[k] - o[k])
     a = atr if atr == atr else 2.0
-    for t in range(k + 1, min(k + 1 + WAIT, len(c))):
+    for t in range(k + 1, min(k + 1 + WAIT * bh, len(c))):
         if l[t] <= L:
             fill = min(L, o[t])                                            # ouverture sous l'ordre : rempli à l'ouverture
             e = fill * (1 + COST / 100)
             stop = l[k] * (1 - a / 200)
             risk = float(np.clip((e - stop) / e * 100, 2, 25))
-            return manage(o, h, l, c, t, e, risk, first_bar_up=False) / risk * 10, t - k
+            return manage(o, h, l, c, t, e, risk, first_bar_up=False, hold=hold * bh) / risk * 10, (t - k) / bh
     return np.nan, np.nan
 
 
@@ -135,41 +145,62 @@ def funding(sym, start_ms):
     return None, "sans futures"
 
 
-def run(n=300, days=365, progress=None, with_funding=True):
-    """Charge les données, calcule signaux, critères et résultats. Renvoie (DataFrame des signaux, nb cryptos, sans données)."""
+def _one(r, tf, days, btc, t_start, with_funding):
+    """Une crypto : bougies, signaux, critères et trades. Renvoie la liste des signaux, ou None si pas de données."""
+    bh = TFS[tf][0]
+    df, p = data.candles(r.crypto, tf, (days * 24 + 24) * bh)
+    if df is None: return None
+    if pd.notna(r.prix) and r.prix > 0 and abs(p / r.prix - 1) > 0.1: return None     # autre token, même ticker
+    F = features(df, btc, bh)
+    pos = base(df, F, tf)
+    if not pos: return []
+    listed = df.index[0] if df.index[0] > t_start + pd.Timedelta(days=2) else None
+    fu, fst = funding(r.crypto, int(df.index[0].timestamp() * 1000)) if with_funding else (None, "inconnu")
+    rows = []
+    for k in pos:
+        x = F.iloc[k].to_dict()
+        res, risk, up = trade(df, k, x["atr"], tf)
+        r50, w50 = pullback(df, k, 0.5, x["atr"], tf)
+        r100, w100 = pullback(df, k, 1.0, x["atr"], tf)
+        t = df.index[k]
+        x.update(crypto=r.crypto, t=t, res=res, r50=r50, r100=r100, w50=w50, w100=w100, risk=risk, up24=up,
+                 age=(t - listed).total_seconds() / 86400 if listed is not None else 400.0,
+                 fund=(fu.asof(t) if fu is not None and t >= fu.index[0] else np.nan),
+                 futures=fst, heure=t.tz_convert(TZ).hour)
+        rows.append(x)
+    return rows
+
+
+def run(n=300, days=None, progress=None, with_funding=True, tf="1h", workers=8):
+    """Charge les données crypto par crypto (peu de mémoire), calcule signaux, critères et résultats.
+    Renvoie (DataFrame des signaux, nb cryptos lues, sans données)."""
+    from concurrent.futures import ThreadPoolExecutor
+    days = days or TFS[tf][1]
     M, _src = data.market_caps(n)
-    C = data.many_candles(list(M.crypto), "1h", n=days * 24 + 24, progress=progress)
-    btc = C["BTC"][0] if "BTC" in C else data.candles("BTC", "1h", days * 24 + 24)[0]
+    btc = data.candles("BTC", "1h", days * 24 + 24 * 8)[0]
     t_start = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
-    rows, miss = [], []
-    for _, r in M.iterrows():
-        if r.crypto not in C: miss.append(r.crypto); continue
-        df, p = C.pop(r.crypto)
-        if pd.notna(r.prix) and r.prix > 0 and abs(p / r.prix - 1) > 0.1: miss.append(r.crypto); continue
-        F = features(df, btc)
-        pos = base(df, F)
-        if not pos: continue
-        listed = df.index[0] if df.index[0] > t_start + pd.Timedelta(days=2) else None
-        fu, fst = funding(r.crypto, int(df.index[0].timestamp() * 1000)) if with_funding else (None, "inconnu")
-        for k in pos:
-            x = F.iloc[k].to_dict()
-            res, risk, up = trade(df, k, x["atr"])
-            r50, w50 = pullback(df, k, 0.5, x["atr"])
-            r100, w100 = pullback(df, k, 1.0, x["atr"])
-            t = df.index[k]
-            x.update(crypto=r.crypto, t=t, res=res, r50=r50, r100=r100, w50=w50, w100=w100, risk=risk, up24=up,
-                     age=(t - listed).total_seconds() / 86400 if listed is not None else 400.0,
-                     fund=(fu.asof(t) if fu is not None and t >= fu.index[0] else np.nan),
-                     futures=fst, heure=t.tz_convert(TZ).hour)
-            rows.append(x)
+    rows, miss, done = [], [], 0
+    with ThreadPoolExecutor(workers) as pool:
+        futs = [(r.crypto, pool.submit(_one, r, tf, days, btc, t_start, with_funding)) for _, r in M.iterrows()]
+        for sym, fu_ in futs:
+            try:
+                out = fu_.result()
+            except Exception:
+                out = None
+            if out is None: miss.append(sym)
+            else: rows += out
+            done += 1
+            if progress: progress(done, len(futs))
     S = pd.DataFrame(rows)
     if len(S):
-        S["simul"] = S.groupby("t").t.transform("size")
-        S["w"] = 1 / S["simul"]                       # une heure de marché = 1, quel que soit le nombre de cryptos
+        hr = S.t.dt.floor("h")
+        S["simul"] = hr.map(hr.value_counts())            # signaux dans la même heure
+        S["w"] = 1 / S["simul"]                            # une heure de marché = 1, quel que soit le nombre de cryptos
         mid = S.t.min() + (S.t.max() - S.t.min()) / 2
         S["période"] = np.where(S.t < mid, "A", "B")
         S["famille"] = np.select([S.vs90 >= -15, S.vs90 <= -50], ["cassure (≤ 15 % du plus haut 90 j)", "rebond (≥ 50 % sous le plus haut)"],
                                  "entre les deux")
+        S.attrs["tf"] = tf
     return S, len(M) - len(miss), miss
 
 
@@ -212,7 +243,8 @@ def study(S, col="res"):
     col = mode d'entrée (res, r50, r100) ; seuls les ordres remplis comptent, pondérés par heure entre eux."""
     S = S[S[col].notna()].copy()
     S["res"] = S[col]
-    S["w"] = 1 / S.groupby("t").t.transform("size")
+    hr = S.t.dt.floor("h")
+    S["w"] = 1 / hr.map(hr.value_counts()) if len(S) else 1.0
     if not len(S): return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     base_ = table(S.assign(tous="tous"), "tous")
     out = []
@@ -264,11 +296,15 @@ def report(S, ST, nread):
     """ST = {mode: (base_, R, K)}. Texte de l'étude : comparaison des 3 entrées, puis le détail des entrées sur repli."""
     f = lambda v, d=2: "–" if v is None or pd.isna(v) else f"{v:+.{d}f}"
     n0 = lambda v: 0 if v != v else v
-    L = [f"🔬 ÉTUDE DES DÉPARTS DE HAUSSE · {nread} cryptos · {S.t.min().tz_convert(TZ):%d/%m/%y} → {S.t.max().tz_convert(TZ):%d/%m/%y}",
-         "Signal : bougie 1 h ≥ +3 % avec volume ×3 (1 fois / 12 h / crypto). "
-         f"{COST} % par ordre. Au marché : stop 2 × ATR (3-25 %). Sur repli : stop sous le plus bas de la bougie du signal (−½ ATR, 2-25 %). "
-         "Moitié vendue à +2× le risque puis stop suiveur, 72 h max. € pour 10 € risqués. "
-         "A = 6 premiers mois (choix), B = 6 suivants (vérification). Signaux d'une même heure comptés pour 1.", "",
+    tf = S.attrs.get("tf", "1h")
+    bh, days, rmin, vmin, hold = TFS[tf]
+    L = [f"🔬 ÉTUDE DES DÉPARTS DE HAUSSE · bougies {tf} · {nread} cryptos · {S.t.min().tz_convert(TZ):%d/%m/%y} → {S.t.max().tz_convert(TZ):%d/%m/%y}",
+         f"Signal : bougie {tf} ≥ +{rmin:g} % avec volume ×{vmin:g} (1 fois / 12 h / crypto). "
+         f"{COST} % par ordre. Au marché : entrée 10 min après, stop 2 × ATR (3-25 %). Sur repli : stop sous le plus bas de la bougie du signal "
+         f"(−½ ATR, 2-25 %). Moitié vendue à +2× le risque (soit au moins +4 à +6 %) puis stop suiveur, {hold} h max. € pour 10 € risqués. "
+         f"A = 1re moitié de la période (choix), B = 2de moitié (vérification). Signaux d'une même heure comptés pour 1.",
+         "Hausse atteinte après l'entrée au marché, dans les 24 h (avant toute sortie) : "
+         + " · ".join(f"+{x} % ou plus : {(S.up24 >= x).mean() * 100:.0f} %" for x in (5, 10, 20)), "",
          "COMPARAISON DES ENTRÉES"]
     for col, lab in ENTRIES.items():
         b_ = ST[col][0]
@@ -293,7 +329,8 @@ def report(S, ST, nread):
             for _, r in K.head(5).iterrows():
                 L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants) "
                          f"· pire série {r.série_B:.0f} pertes")
-        FA = table(Sx.assign(w=1 / Sx.groupby("t").t.transform("size")), "famille")
+        hx = Sx.t.dt.floor("h")
+        FA = table(Sx.assign(w=1 / hx.map(hx.value_counts())), "famille")
         L += ["Par famille :"] + [f"• {i} : A {f(r['€ A'])} € ({n0(r['n A']):.0f}) · B {f(r['€ B'])} € ({n0(r['n B']):.0f})" for i, r in FA.iterrows()]
         w, dd = streak(Sx[Sx["période"] == "B"].sort_values("t").res)
         L.append(f"Sur B, toutes les entrées remplies : pire série {w} pertes d'affilée · pire baisse cumulée {dd:.0f} €.")
