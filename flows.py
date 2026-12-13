@@ -9,10 +9,22 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pandas as pd
 
-from data import QUOTE, get_json
+import threading
+
+from data import QUOTE, SESSION, get_json
 
 GATE = "https://api.gateio.ws/api/v4/futures/usdt"
 UPBIT = "https://api.upbit.com/v1"
+HL = "https://api.hyperliquid.xyz/info"
+_UP_LOCK, _UP_LAST = threading.Lock(), [0.0]
+
+
+def _upbit_wait():
+    """Upbit : 10 requêtes / s maximum, tous fils confondus (plusieurs cryptos sont lues en parallèle)."""
+    with _UP_LOCK:
+        d = _UP_LAST[0] + 0.13 - time.time()
+        if d > 0: time.sleep(d)
+        _UP_LAST[0] = time.time()
 LAG = pd.Timedelta(hours=1)        # une stat Gate « 1 h » horodatée t peut couvrir l'heure qui suit t
 
 
@@ -73,18 +85,80 @@ def upbit_hours(market, start):
     for _ in range(30):
         p = dict(market=market, count=200)
         if to: p["to"] = to
+        _upbit_wait()
         j, _st = get_json(UPBIT + "/candles/minutes/60", p, 15)
         if not isinstance(j, list) or not j: break
         rows += j
         first = min(x["candle_date_time_utc"] for x in j)
         if pd.Timestamp(first, tz="UTC") <= start or len(j) < 200: break
         to = first + "Z"
-        time.sleep(0.15)                                  # Upbit : 10 requêtes / s maximum
     if not rows: return None
     d = pd.DataFrame(rows)
     s = pd.DataFrame({"close": d.trade_price.astype(float).to_numpy(), "vol_krw": d.candle_acc_trade_price.astype(float).to_numpy()},
                      index=pd.to_datetime(d.candle_date_time_utc, utc=True))
     return s[~s.index.duplicated()].sort_index()
+
+
+def _hl(body):
+    """POST Hyperliquid /info (ne lève jamais) : json ou None."""
+    for attempt in range(3):
+        try:
+            r = SESSION.post(HL, json=body, timeout=15)
+            if r.status_code == 429 and attempt < 2: time.sleep(2); continue
+            return r.json() if r.status_code == 200 else None
+        except Exception:
+            if attempt < 2: time.sleep(1); continue
+            return None
+    return None
+
+
+_HL_NAMES = {}
+
+
+def hl_coin(sym):
+    """Nom du perp Hyperliquid (BTC, ou kPEPE pour les tokens à tout petit prix, cotés par 1000) ou None."""
+    if "u" not in _HL_NAMES:
+        j = _hl({"type": "meta"})
+        _HL_NAMES["u"] = {x["name"] for x in j.get("universe", [])} if isinstance(j, dict) else set()
+    u = _HL_NAMES["u"]
+    return sym if sym in u else ("k" + sym if "k" + sym in u else None)
+
+
+def hl_candles(coin, start):
+    """Bougies 1 h du perp Hyperliquid depuis `start` (Hyperliquid ne garde que les 5000 dernières) : close, volume en $."""
+    rows, t = [], int(start.timestamp() * 1000)
+    end = int(pd.Timestamp.now(tz="UTC").timestamp() * 1000)
+    for _ in range(15):
+        j = _hl({"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": t, "endTime": end}})
+        if not isinstance(j, list) or not j: break
+        rows += j
+        last = max(int(x["t"]) for x in j)
+        if last + 3_600_000 >= end or last < t: break
+        t = last + 3_600_000
+    if not rows: return None
+    d = pd.DataFrame(rows)
+    c = pd.to_numeric(d.c, errors="coerce").to_numpy()
+    out = pd.DataFrame({"close": c, "vol_usd": pd.to_numeric(d.v, errors="coerce").to_numpy() * c},
+                       index=pd.to_datetime(pd.to_numeric(d.t), unit="ms", utc=True))
+    return out[~out.index.duplicated()].sort_index()
+
+
+def hl_funding(coin, start):
+    """Funding horaire Hyperliquid (%) et prime du perp sur le prix de référence (%) depuis `start`."""
+    rows, t = [], int(start.timestamp() * 1000)
+    for _ in range(20):
+        j = _hl({"type": "fundingHistory", "coin": coin, "startTime": t})
+        if not isinstance(j, list) or not j: break
+        rows += j
+        last = max(int(x["time"]) for x in j)
+        if len(j) < 400 or last < t: break
+        t = last + 1
+    if not rows: return None
+    d = pd.DataFrame(rows)
+    out = pd.DataFrame({"funding": pd.to_numeric(d.fundingRate, errors="coerce").to_numpy() * 100,
+                        "prime": pd.to_numeric(d.premium, errors="coerce").to_numpy() * 100},
+                       index=pd.to_datetime(pd.to_numeric(d.time), unit="ms", utc=True))
+    return out[~out.index.duplicated()].sort_index()
 
 
 def fetch_all(syms, start, progress=None, korea=True):
@@ -122,6 +196,10 @@ FLOW_FEATS = {
     "prime KR %": "écart du prix Upbit (Corée) avec le prix mondial",
     "prime KR 4 h (pts)": "évolution de la prime coréenne sur 4 h",
     "part Corée 24 h %": "volume Upbit / (Upbit + spot Binance) sur 24 h",
+    "funding HL %": "dernier funding horaire Hyperliquid (négatif = les vendeurs paient)",
+    "prime HL %": "écart du perp Hyperliquid avec le prix de référence (positif = acheteurs à levier pressés)",
+    "volume HL / spot 24 h": "volume du perp Hyperliquid / volume spot Binance sur 24 h (élevé = hausse portée par le levier)",
+    "volume HL 1 h ×": "volume Hyperliquid de la dernière heure terminée / médiane des 7 jours",
 }
 
 
@@ -180,4 +258,17 @@ def at_signal(F, df, k, bar_min, close_h=None):
             kr_usd = (w.vol_krw / usdt.close.reindex(w.index).ffill().bfill()).sum()
             bn = df.vol_usd.to_numpy()[max(0, k - 1440 // bar_min + 1):k + 1].sum()
             if np.isfinite(kr_usd) and kr_usd + bn > 0: out["part Corée 24 h %"] = kr_usd / (kr_usd + bn) * 100
+    # Hyperliquid : funding / prime déjà publiés à T ; bougies 1 h terminées avant T (début ≤ T − 1 h)
+    hf, hc = F.get("hlf"), F.get("hl")
+    if hf is not None and len(hf):
+        out["funding HL %"], out["prime HL %"] = _asof(hf.funding, T), _asof(hf.prime, T)
+    if hc is not None and len(hc):
+        th = T.floor("h") - pd.Timedelta(hours=1)               # début de la dernière bougie 1 h terminée avant T
+        w24 = hc[(hc.index <= th) & (hc.index > th - pd.Timedelta(hours=24))]
+        if len(w24) >= 12:
+            bn = df.vol_usd.to_numpy()[max(0, k - 1440 // bar_min + 1):k + 1].sum()
+            if bn > 0: out["volume HL / spot 24 h"] = w24.vol_usd.sum() / bn
+        w7 = hc[(hc.index < th) & (hc.index > th - pd.Timedelta(days=7))].vol_usd
+        if th in hc.index and len(w7) >= 48 and w7.median() > 0:
+            out["volume HL 1 h ×"] = hc.vol_usd[th] / w7.median()
     return out

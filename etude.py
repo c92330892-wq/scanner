@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 import data
+import flows
 from setups import rsi
 
 TZ = "Europe/Paris"
@@ -26,7 +27,12 @@ FEAT = {   # nom : (libellé, unité)
     "rs7": ("force contre BTC sur 7 j", "pts"), "vs90": ("écart au plus haut 90 j", "%"), "comp": ("range 14 j / range habituel", "×"),
     "tend30": ("tendance 30 j", "%"), "atr": ("volatilité d'une bougie (ATR)", "%"), "rsi": ("RSI de l'unité", ""), "achats": ("achats au marché (Binance)", "%"),
     "liq": ("volume moyen par jour (30 j)", "M$"), "age": ("âge de cotation", "j"), "btc24": ("BTC 24 h", "%"), "btc4": ("BTC 4 h", "%"),
-    "fund": ("funding (dernier connu)", "%"), "simul": ("cryptos allumées dans l'heure d'avant (signal compris)", ""), "heure": ("heure de Paris", "h")}
+    "fund": ("funding Binance (dernier connu)", "%"), "simul": ("cryptos allumées dans l'heure d'avant (signal compris)", ""), "heure": ("heure de Paris", "h")}
+
+
+FLOWK = list(flows.FLOW_FEATS)          # critères de flux (Gate, Upbit, Hyperliquid, spot Binance)
+for _k in FLOWK: FEAT.setdefault(_k, (_k, ""))
+FLOW_DAYS = 160                         # recul des stats futures Gate (≈ 4000 heures)
 
 
 def features(df, btc, bh=1):
@@ -145,7 +151,7 @@ def funding(sym, start_ms):
     return None, "sans futures"
 
 
-def _one(r, tf, days, btc, t_start, with_funding):
+def _one(r, tf, days, btc, t_start, with_funding, FX=None):
     """Une crypto : bougies, signaux, critères et trades. Renvoie la liste des signaux, ou None si pas de données."""
     bh = TFS[tf][0]
     # en 15 / 5 min, OKX ne donne que 100 bougies par requête (des centaines de requêtes) : Gate passe avant lui
@@ -154,6 +160,7 @@ def _one(r, tf, days, btc, t_start, with_funding):
     if df is None: return None
     if pd.notna(r.prix) and r.prix > 0 and abs(p / r.prix - 1) > 0.1: return None     # autre token, même ticker
     F = features(df, btc, bh)
+    d1 = df if bh == 1 else None
     if bh > 1:
         # plus haut 90 j, range habituel, tendance 30 j : sur les bougies 1 h (100 jours de plus), sinon ces critères seraient
         # faux au début de la période (3 mois de 5 min ne contiennent pas 90 jours d'avant). Heure CLÔTURÉE seulement.
@@ -165,6 +172,14 @@ def _one(r, tf, days, btc, t_start, with_funding):
     if not pos: return []
     listed = df.index[0] if df.index[0] > t_start + pd.Timedelta(days=2) else None
     fu, fst = funding(r.crypto, int(df.index[0].timestamp() * 1000)) if with_funding else (None, "inconnu")
+    Fd = None
+    if FX is not None:                      # flux historiques (période FLOW_DAYS), données publiées avant l'entrée seulement
+        sf = FX["start"]
+        hc = flows.hl_coin(r.crypto)
+        Fd = {"gate": flows.gate_stats(r.crypto, sf), "fund": flows.gate_funding_hist(r.crypto, sf),
+              "up": flows.upbit_hours(f"KRW-{r.crypto}", sf) if r.crypto in FX["kr"] else None, "_usdt": FX["usdt"],
+              "hl": flows.hl_candles(hc, sf) if hc else None, "hlf": flows.hl_funding(hc, sf) if hc else None}
+    close_h = d1.close if d1 is not None else None
     rows = []
     for k in pos:
         x = F.iloc[k].to_dict()
@@ -177,11 +192,13 @@ def _one(r, tf, days, btc, t_start, with_funding):
                  fund=(fu.asof(t) if fu is not None and t >= fu.index[0] else np.nan),
                  futures=fst, heure=t.tz_convert(TZ).hour,
                  hist_j=(df.index[-1] - df.index[0]).total_seconds() / 86400)
+        if Fd is not None and t >= FX["start"] + pd.Timedelta(days=2):
+            x.update(flows.at_signal(Fd, df, k, 60 // bh, close_h))
         rows.append(x)
     return rows
 
 
-def run(n=300, days=None, progress=None, with_funding=True, tf="1h", workers=8):
+def run(n=300, days=None, progress=None, with_funding=True, tf="1h", workers=8, with_flows=False):
     """Charge les données crypto par crypto (peu de mémoire), calcule signaux, critères et résultats.
     Renvoie (DataFrame des signaux, nb cryptos lues, sans données)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -190,8 +207,13 @@ def run(n=300, days=None, progress=None, with_funding=True, tf="1h", workers=8):
     btc = data.candles("BTC", "1h", days * 24 + 24 * 8)[0]
     t_start = pd.Timestamp.now(tz="UTC") - pd.Timedelta(days=days)
     rows, miss, done = [], [], 0
+    FX = None
+    if with_flows:
+        sf = pd.Timestamp.now(tz="UTC").floor("h") - pd.Timedelta(days=min(days, FLOW_DAYS))
+        kr = flows.upbit_markets()
+        FX = dict(start=sf, kr=kr, usdt=flows.upbit_hours("KRW-USDT", sf) if kr else None)
     with ThreadPoolExecutor(workers) as pool:
-        futs = [(r.crypto, pool.submit(_one, r, tf, days, btc, t_start, with_funding)) for _, r in M.iterrows()]
+        futs = [(r.crypto, pool.submit(_one, r, tf, days, btc, t_start, with_funding, FX)) for _, r in M.iterrows()]
         for sym, fu_ in futs:
             try:
                 out = fu_.result()
@@ -214,7 +236,27 @@ def run(n=300, days=None, progress=None, with_funding=True, tf="1h", workers=8):
         S["famille"] = np.select([S.vs90 >= -15, S.vs90 <= -50], ["cassure (≤ 15 % du plus haut 90 j)", "rebond (≥ 50 % sous le plus haut)"],
                                  "entre les deux")
         S.attrs["tf"] = tf
+        S.attrs["flows"] = bool(with_flows)
     return S, len(M) - len(miss), miss
+
+
+def study_flows(S):
+    """Critères de flux, sur la période des flux, pour les 3 entrées. {} si pas de flux."""
+    X = flow_part(S)
+    if not len(X): return {}
+    fk = [k for k in FLOWK if k in X and X[k].notna().sum() >= MIN_N]
+    return {c: study(X, c, feats=fk) for c in ENTRIES}
+
+
+def flow_part(S):
+    """Signaux qui ont des flux (période des flux seulement), redécoupés en A / B sur cette période."""
+    if not S.attrs.get("flows") or not set(FLOWK) & set(S.columns): return S.iloc[0:0]
+    X = S[S[[c for c in FLOWK if c in S]].notna().any(axis=1)].copy()
+    if len(X):
+        mid = X.t.min() + (X.t.max() - X.t.min()) / 2
+        X["période"] = np.where(X.t < mid, "A", "B")
+    X.attrs = dict(S.attrs)
+    return X
 
 
 def _agg(G):
@@ -251,7 +293,7 @@ def _lab(iv):
     return f"{g(iv.left)} à {g(iv.right)}"
 
 
-def study(S, col="res"):
+def study(S, col="res", feats=None):
     """Pour chaque critère : le meilleur groupe sur A, et ce qu'il donne sur B. Puis la meilleure combinaison de 2-3 critères.
     col = mode d'entrée (res, r50, r100) ; seuls les ordres remplis comptent, pondérés par heure entre eux."""
     S = S[S[col].notna()].copy()
@@ -262,7 +304,7 @@ def study(S, col="res"):
     base_ = table(S.assign(tous="tous"), "tous")
     out = []
     conds = []
-    for f in list(FEAT) + ["famille", "futures"]:
+    for f in (feats if feats is not None else [x for x in FEAT if x not in FLOWK] + ["famille", "futures"]):
         if f not in S or S[f].isna().all(): continue
         g = S[f].astype(str) if f in ("famille", "futures") else bins(S, f)
         if g is None: continue
@@ -305,8 +347,9 @@ def streak(res):
     return worst, dd
 
 
-def report(S, ST, nread):
-    """ST = {mode: (base_, R, K)}. Texte de l'étude : comparaison des 3 entrées, puis le détail des entrées sur repli."""
+def report(S, ST, nread, STF=None):
+    """ST = {mode: (base_, R, K)}. Texte de l'étude : comparaison des 3 entrées, puis le détail des entrées sur repli.
+    STF = même chose pour les critères de flux, sur la période des flux (redécoupée en A / B)."""
     f = lambda v, d=2: "–" if v is None or pd.isna(v) else f"{v:+.{d}f}"
     n0 = lambda v: 0 if v != v else v
     tf = S.attrs.get("tf", "1h")
@@ -356,4 +399,24 @@ def report(S, ST, nread):
         L += ["Par famille :"] + [f"• {i} : A {f(r['€ A'])} € ({n0(r['n A']):.0f}) · B {f(r['€ B'])} € ({n0(r['n B']):.0f})" for i, r in FA.iterrows()]
         w, dd = streak(Sx[Sx["période"] == "B"].sort_values("t").res)
         L.append(f"Sur B, toutes les entrées remplies : pire série {w} pertes d'affilée · pire baisse cumulée {dd:.0f} €.")
+    if STF:
+        X = flow_part(S)
+        L += ["", "━━━━ FLUX (futures Gate, Corée Upbit, Hyperliquid, spot Binance) ━━━━"]
+        if not len(X):
+            L.append("Aucun flux reçu (Gate, Upbit et Hyperliquid injoignables depuis le serveur ?).")
+        else:
+            cov = {k: X[k].notna().mean() * 100 for k in FLOWK if k in X}
+            L.append(f"Période des flux : {X.t.min().tz_convert(TZ):%d/%m/%y} → {X.t.max().tz_convert(TZ):%d/%m/%y} · {len(X)} signaux · "
+                     "A / B redécoupés sur cette période. Signaux avec la donnée : "
+                     + " · ".join(f"{k} {v:.0f} %" for k, v in cov.items()))
+            for col in ENTRIES:
+                b_, R, K = STF[col]
+                if not len(b_): continue
+                L += ["", f"— {ENTRIES[col]} · tous : A {f(b_['€ A'].iloc[0])} € · B {f(b_['€ B'].iloc[0])} ± {b_['marge B'].iloc[0]:.1f} €"]
+                for _, r in R.iterrows():
+                    L.append(f"{'⭐' if r.solide else '✅' if r.tient else '  '} {r.critère} {r.groupe} : A {f(r['€ A'])} € ({r['n A']:.0f}) · "
+                             f"B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants)")
+                if len(K):
+                    for _, r in K.head(3).iterrows():
+                        L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f})")
     return "\n".join(L)

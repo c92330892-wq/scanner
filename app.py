@@ -559,14 +559,16 @@ with tab5:
                    "Critères choisis sur la 1re moitié de la période, vérifiés sur la 2de. Long : 3 à 15 minutes (5 min = le plus long).")
         et_tf = st.radio("Unité de temps", list(etude.TFS), index=1, horizontal=True, key="et_tf",
                          format_func=lambda u: f"{u} · {etude.TFS[u][1]} jours · signal +{etude.TFS[u][2]:g} % et volume ×{etude.TFS[u][3]:g}")
+        et_fl = st.toggle("Ajouter les flux (futures Gate, Corée Upbit, Hyperliquid) · 160 derniers jours, plus long", value=True, key="et_fl")
         if st.button("🔬 Lancer l'étude", key="et_go", width="stretch"):
             bar = st.progress(0.0, text="Lecture des bougies 1 h sur 12 mois…")
             try:
-                S_, nr_, miss_ = etude.run(int(st.session_state.get("pp_n", 300)), tf=et_tf,
+                S_, nr_, miss_ = etude.run(int(st.session_state.get("pp_n", 300)), tf=et_tf, with_flows=et_fl,
                                            progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
                 if not len(S_): raise RuntimeError("Aucun signal : données indisponibles.")
                 bar.progress(1.0, text="Calcul des critères…")
-                st.session_state.res_et = dict(S=S_, nr=nr_, miss=miss_, st={c: etude.study(S_, c) for c in etude.ENTRIES})
+                st.session_state.res_et = dict(S=S_, nr=nr_, miss=miss_, st={c: etude.study(S_, c) for c in etude.ENTRIES},
+                                              stf=etude.study_flows(S_))
             except Exception as e:
                 st.error(str(e)); st.session_state.res_et = None
             bar.empty()
@@ -588,4 +590,4 @@ with tab5:
                                  "€ A": st.column_config.NumberColumn(format="%+.2f €"), "€ B": st.column_config.NumberColumn(format="%+.2f €"),
                                  "gagnants B": st.column_config.NumberColumn(format="%.0f %%")})
             with st.expander("📋 Texte à copier (étude complète)", expanded=True):
-                st.code(etude.report(ET["S"], ET["st"], ET["nr"]), language=None)
+                st.code(etude.report(ET["S"], ET["st"], ET["nr"], ET.get("stf")), language=None)
