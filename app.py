@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -272,134 +272,219 @@ with tab4:
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
     st.markdown("### 📈 Marché")
-    st.caption("Variation du prix sur 1 h, 4 h et 24 h glissantes. « Volume » : les cryptos les plus échangées sur Binance "
-               "(y compris des petites capitalisations qui bougent beaucoup). « Market cap » : les plus grosses capitalisations "
-               "(sans stablecoins ni tokens emballés comme WBTC).")
-    c1, c2 = st.columns(2)
-    mk_mode = c1.radio("Cryptos classées par", ["volume", "market cap"], horizontal=True, key="mk_mode")
-    mk_n = c2.selectbox("Combien", [100, 200] + ([ML] if mk_mode == "volume" else []), index=0, key=f"mk_n_{mk_mode}",
-                        format_func=lambda v: v if v == ML else f"top {v}")
-    if st.button("🔄 Classer", type="primary", key="mk_go", width="stretch"):
-        bar = st.progress(0.0, text="Lecture des prix…")
-        prog = lambda i, n: bar.progress(i / n, text=f"Lecture des prix… {i}/{n}")
-        try:
-            if mk_mode == "volume":
-                R_, miss_, src_, t0_ = perf.ranking(100 if mk_n == ML else mk_n, MY if mk_n == ML else None, progress=prog)
-            else:
-                (R_, src_, t0_), miss_ = perf.by_cap(mk_n, progress=prog), []
-            st.session_state.res_mk = dict(mode=mk_mode, R=R_, miss=miss_, src=src_, t0=t0_)
-            # 🔍 « Qu'est-ce qui annonçait la hausse ? » : prérempli avec les cryptos qui sortent du lot (les mêmes que la liste affichée)
-            SO_ = perf.standouts(R_) if len(R_) else pd.DataFrame()
-            if len(SO_):
-                st.session_state.pr_l = " ".join(dict.fromkeys(SO_.crypto.head(8)))
-                st.session_state.pr_auto = len(SO_.head(8))
-            else:
-                st.session_state.pr_auto = 0       # rien ne sort du lot : la liste reste telle quelle
-        except Exception as e:
-            st.error(str(e)); st.session_state.res_mk = None
-        bar.empty()
-    if st.session_state.get("an_err"):
-        st.error("Analyse impossible : " + st.session_state.pop("an_err"))
-    MK = st.session_state.get("res_mk")
-    if MK and not len(MK["R"]):
-        st.warning("Aucune donnée reçue.")
-    elif MK:
-        M, t0 = MK["R"], MK["t0"]
-        age = (pd.Timestamp.now(tz="UTC") - t0).total_seconds() / 60
-        st.markdown(f"<span class='small'>{len(M)} cryptos · classées par {MK['mode']} · {t0.tz_convert(TZ):%H:%M} · source {MK['src']}"
-                    + (f" · il y a {age:.0f} min, relance pour mettre à jour" if age >= 5 else "") + "</span>", unsafe_allow_html=True)
-        if MK["miss"]: st.caption("Sans données : " + ", ".join(MK["miss"][:20]) + (" …" if len(MK["miss"]) > 20 else ""))
-        up = {k: (M[k] > 0).mean() * 100 for k in perf.WINDOWS}
-        kv([(f"En hausse {k}", f"{v:.0f} %", f"{int((M[k] > 0).sum())}/{int(M[k].notna().sum())}") for k, v in up.items()])
-        SO = perf.standouts(M)
-        if len(SO):
-            st.markdown(f"**🚀 Sortent du lot** ({len(SO)}) : hausse très au-dessus des autres cryptos sur la même durée")
-            for _, r in SO.head(8).iterrows():
-                c1, c2 = st.columns([3, 1])
-                c1.markdown(f"**{tv(r.crypto)}** · {r.durée} **{r.hausse:+.1f} %** (les autres : {r.médiane:+.1f} %)"
-                            + (f" · aussi sur {r.aussi}" if r.aussi else "") + f" · #{r.rang}")
-                c2.button("📊 Analyser", key=f"mc_an_{r.crypto}", on_click=_analyse_from, args=(r.crypto,), width="stretch")
-        else:
-            st.caption("🚀 Aucune crypto ne sort vraiment du lot en ce moment : elles bougent toutes à peu près pareil.")
-        A2 = st.session_state.get("res_an")
-        if A2 and st.session_state.get("an_from_mc") == A2.get("crypto"):
-            with st.container(border=True):
-                st.markdown(f"#### 📊 {tv(A2['crypto'])} · {fp(A2['prix'])} · {A2['verdict']}")
-                why(A2["pros"], A2["cons"])
-                for pl in A2["plans"]:
-                    st.markdown(f"{pl['scénario']} : {pl['ordre']} à **{fp(pl['entrée'])}** · stop {fp(pl['stop'])} · objectif {fp(pl['objectif'])}")
-                mv = A2["pos"].get("move")
-                if mv: st.markdown("🔍 " + mv["texte"][-1] if len(mv["texte"]) > 1 else "🔍 " + mv["texte"][0])
-                st.caption("Tout le détail est dans l'onglet 📊 Analyse.")
-                with st.expander("📋 Texte à copier (tout le détail)"):
-                    st.code(an.text(A2), language=None)
+    mk_t1, mk_t2 = st.tabs(["🚀 Hausses", "🧭 Narratifs"])
+    with mk_t1:
+        st.caption("Variation du prix sur 1 h, 4 h et 24 h glissantes. « Volume » : les cryptos les plus échangées sur Binance "
+                   "(y compris des petites capitalisations qui bougent beaucoup). « Market cap » : les plus grosses capitalisations "
+                   "(sans stablecoins ni tokens emballés comme WBTC).")
         c1, c2 = st.columns(2)
-        mk_sort = c1.radio("Trier sur", ["rang", *perf.WINDOWS], index=2, horizontal=True, key="mk_sort")
-        mk_side = c2.radio("Sens", ["🚀 Meilleures", "🔻 Pires"], horizontal=True, key="mk_side")
-        V = M.sort_values("rang") if mk_sort == "rang" else M.sort_values(mk_sort, ascending=mk_side.startswith("🔻"), na_position="last")
-        show = pd.DataFrame({"rang": V.rang, "crypto": "https://www.tradingview.com/chart/?symbol=" + V.crypto + "USDT",
-                             **{k: V[k] for k in perf.WINDOWS}})
-        if "market cap $" in V: show["market cap"] = V["market cap $"] / 1e9
-        if "prix" in V: show["prix"] = V.prix.map(lambda v: fp(v) if pd.notna(v) else "–")
-        pc = {k: st.column_config.NumberColumn(k, format="%+.1f %%") for k in perf.WINDOWS}
-        st.dataframe(show, hide_index=True, width="stretch", height=min(35 * len(show) + 40, 900), column_config={
-            "crypto": st.column_config.LinkColumn("crypto", display_text=r"symbol=(.*)USDT"),
-            "rang": st.column_config.NumberColumn("# " + ("volume" if MK["mode"] == "volume" else "cap"), format="%d"),
-            "market cap": st.column_config.NumberColumn("market cap", format="%.2f Md$"), **pc})
-        st.caption("Touche un nom pour ouvrir TradingView. « – » : pas de variation disponible. Une crypto qui a déjà fait +20 % en 4 h "
-                   "a souvent un stop lointain : regarde le graphique avant d'acheter. Pas un conseil financier.")
-        with st.expander("📋 Texte à copier"):
-            st.code(perf.cap_text(V, t0) if MK["mode"] == "market cap" else perf.text(M, "4 h" if mk_sort == "rang" else mk_sort, 30, t0),
-                    language=None)
-
-    with st.container(border=True):
-        st.markdown("**🔍 Qu'est-ce qui annonçait la hausse ?**")
-        st.caption("Pour chaque crypto : la plus forte hausse des dernières 24 h (du plus bas au plus haut), sa CAUSE PROBABLE (qui a acheté au "
-                   "départ, spot ou futures, levier, squeeze de shorts, Corée, actualité avant ou après), les indicateurs qui se sont "
-                   "allumés avant ou au début (et quelle part de la hausse il restait à faire à ce moment-là), ce qui a prévenu de la rechute, "
-                   "et les flux (spot, futures, Corée) avant, au plus bas, après et au sommet. Le bilan dit quels signaux arrivent tôt "
-                   "chez le plus de cryptos.")
-        pc1, pc2 = st.columns([3, 1])
-        st.session_state.setdefault("pr_l", precurseurs.DEFAULT)
-        pr_l = pc1.text_input("Cryptos", key="pr_l")
-        pr_tf = pc2.selectbox("Unité", ["5m", "15m"], index=0, format_func=TFN.get, key="pr_tf")
-        if st.session_state.get("pr_auto"):
-            st.caption(f"🚀 Rempli automatiquement avec les {st.session_state.pr_auto} cryptos qui sortent du lot (au dernier 🔄 Classer). "
-                       "Tu peux en ajouter ou en retirer.")
-        pr_fl = st.checkbox("Avec les flux futures / Corée (plus lent)", value=True, key="pr_fl")
-        if st.button("🔍 Chercher les signaux", key="pr_go", width="stretch"):
-            bar = st.progress(0.0, "Démarrage…")
+        mk_mode = c1.radio("Cryptos classées par", ["volume", "market cap"], horizontal=True, key="mk_mode")
+        mk_n = c2.selectbox("Combien", [100, 200] + ([ML] if mk_mode == "volume" else []), index=0, key=f"mk_n_{mk_mode}",
+                            format_func=lambda v: v if v == ML else f"top {v}")
+        if st.button("🔄 Classer", type="primary", key="mk_go", width="stretch"):
+            bar = st.progress(0.0, text="Lecture des prix…")
+            prog = lambda i, n: bar.progress(i / n, text=f"Lecture des prix… {i}/{n}")
             try:
-                st.session_state.res_pr = precurseurs.run(data.parse_list(pr_l), pr_tf, pr_fl, lambda f, t: bar.progress(min(f, 1.0), t))
+                if mk_mode == "volume":
+                    R_, miss_, src_, t0_ = perf.ranking(100 if mk_n == ML else mk_n, MY if mk_n == ML else None, progress=prog)
+                else:
+                    (R_, src_, t0_), miss_ = perf.by_cap(mk_n, progress=prog), []
+                st.session_state.res_mk = dict(mode=mk_mode, R=R_, miss=miss_, src=src_, t0=t0_)
+                # 🔍 « Qu'est-ce qui annonçait la hausse ? » : prérempli avec les cryptos qui sortent du lot (les mêmes que la liste affichée)
+                SO_ = perf.standouts(R_) if len(R_) else pd.DataFrame()
+                if len(SO_):
+                    st.session_state.pr_l = " ".join(dict.fromkeys(SO_.crypto.head(8)))
+                    st.session_state.pr_auto = len(SO_.head(8))
+                else:
+                    st.session_state.pr_auto = 0       # rien ne sort du lot : la liste reste telle quelle
             except Exception as e:
-                st.error(f"Échec : {type(e).__name__} : {e}"); st.session_state.res_pr = None
+                st.error(str(e)); st.session_state.res_mk = None
             bar.empty()
-        PR = st.session_state.get("res_pr")
-        if PR:
-            S_ = precurseurs.summary(PR)
-            if len(S_):
-                st.markdown("**Bilan** : signaux apparus tôt (avant le plus bas, ou avec au moins 75 % de la hausse encore à faire)")
-                st.dataframe(S_.rename(columns={"tôt": "tôt (cryptos)", "présent": "présent (cryptos)"}), hide_index=True, width="stretch",
-                             column_config={"hausse restante médiane %": st.column_config.NumberColumn(format="%.0f %%")})
-            T_ = precurseurs.reliability_table(PR)
-            if len(T_):
-                st.markdown("**Fausses alertes** : après chaque allumage (sur ~3 jours), une vraie hausse a-t-elle suivi ? "
-                            "« hasard » = même chose en entrant à n'importe quel moment.")
-                st.dataframe(T_[["fiable ?", "signal", "allumé", "hausses", "réussite %", "hasard %"]], hide_index=True, width="stretch",
-                             column_config={c: st.column_config.NumberColumn(format="%.0f %%") for c in ("réussite %", "hasard %")})
-            for r in PR:
-                if "erreur" in r: st.warning(f"{r['crypto']} : {r['erreur']}"); continue
-                with st.expander(f"{r['crypto']} · {r['hausse %']:+.1f} % du {r['t bas'].tz_convert(TZ):%H:%M} au {r['t haut'].tz_convert(TZ):%H:%M}"
-                                 f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet"):
-                    if r.get("cause"):
-                        st.markdown("**🔎 " + r["cause"]["texte"][0] + "**")
-                        for x_ in r["cause"]["texte"][1:]: st.markdown("- " + x_)
-                    for lab, T_ in (("Signaux haussiers", r["signaux"]), ("Après le sommet", r["alertes"])):
-                        if len(T_):
-                            st.markdown(f"**{lab}**")
-                            x_ = T_.copy(); x_["heure"] = x_.heure.dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M"); x_["prix"] = x_.prix.map(fp)
-                            st.dataframe(x_.round(1), hide_index=True, width="stretch")
-                    if r["flux"] is not None and len(r["flux"]):
-                        st.markdown("**Flux**")
-                        st.dataframe(r["flux"][[c for c in precurseurs.FL_SHOW if c in r["flux"]]].round(3), width="stretch")
-            st.code(precurseurs.text(PR), language=None)
+        if st.session_state.get("an_err"):
+            st.error("Analyse impossible : " + st.session_state.pop("an_err"))
+        MK = st.session_state.get("res_mk")
+        if MK and not len(MK["R"]):
+            st.warning("Aucune donnée reçue.")
+        elif MK:
+            M, t0 = MK["R"], MK["t0"]
+            age = (pd.Timestamp.now(tz="UTC") - t0).total_seconds() / 60
+            st.markdown(f"<span class='small'>{len(M)} cryptos · classées par {MK['mode']} · {t0.tz_convert(TZ):%H:%M} · source {MK['src']}"
+                        + (f" · il y a {age:.0f} min, relance pour mettre à jour" if age >= 5 else "") + "</span>", unsafe_allow_html=True)
+            if MK["miss"]: st.caption("Sans données : " + ", ".join(MK["miss"][:20]) + (" …" if len(MK["miss"]) > 20 else ""))
+            up = {k: (M[k] > 0).mean() * 100 for k in perf.WINDOWS}
+            kv([(f"En hausse {k}", f"{v:.0f} %", f"{int((M[k] > 0).sum())}/{int(M[k].notna().sum())}") for k, v in up.items()])
+            SO = perf.standouts(M)
+            if len(SO):
+                st.markdown(f"**🚀 Sortent du lot** ({len(SO)}) : hausse très au-dessus des autres cryptos sur la même durée")
+                for _, r in SO.head(8).iterrows():
+                    c1, c2 = st.columns([3, 1])
+                    c1.markdown(f"**{tv(r.crypto)}** · {r.durée} **{r.hausse:+.1f} %** (les autres : {r.médiane:+.1f} %)"
+                                + (f" · aussi sur {r.aussi}" if r.aussi else "") + f" · #{r.rang}")
+                    c2.button("📊 Analyser", key=f"mc_an_{r.crypto}", on_click=_analyse_from, args=(r.crypto,), width="stretch")
+            else:
+                st.caption("🚀 Aucune crypto ne sort vraiment du lot en ce moment : elles bougent toutes à peu près pareil.")
+            A2 = st.session_state.get("res_an")
+            if A2 and st.session_state.get("an_from_mc") == A2.get("crypto"):
+                with st.container(border=True):
+                    st.markdown(f"#### 📊 {tv(A2['crypto'])} · {fp(A2['prix'])} · {A2['verdict']}")
+                    why(A2["pros"], A2["cons"])
+                    for pl in A2["plans"]:
+                        st.markdown(f"{pl['scénario']} : {pl['ordre']} à **{fp(pl['entrée'])}** · stop {fp(pl['stop'])} · objectif {fp(pl['objectif'])}")
+                    mv = A2["pos"].get("move")
+                    if mv: st.markdown("🔍 " + mv["texte"][-1] if len(mv["texte"]) > 1 else "🔍 " + mv["texte"][0])
+                    st.caption("Tout le détail est dans l'onglet 📊 Analyse.")
+                    with st.expander("📋 Texte à copier (tout le détail)"):
+                        st.code(an.text(A2), language=None)
+            c1, c2 = st.columns(2)
+            mk_sort = c1.radio("Trier sur", ["rang", *perf.WINDOWS], index=2, horizontal=True, key="mk_sort")
+            mk_side = c2.radio("Sens", ["🚀 Meilleures", "🔻 Pires"], horizontal=True, key="mk_side")
+            V = M.sort_values("rang") if mk_sort == "rang" else M.sort_values(mk_sort, ascending=mk_side.startswith("🔻"), na_position="last")
+            show = pd.DataFrame({"rang": V.rang, "crypto": "https://www.tradingview.com/chart/?symbol=" + V.crypto + "USDT",
+                                 **{k: V[k] for k in perf.WINDOWS}})
+            if "market cap $" in V: show["market cap"] = V["market cap $"] / 1e9
+            if "prix" in V: show["prix"] = V.prix.map(lambda v: fp(v) if pd.notna(v) else "–")
+            pc = {k: st.column_config.NumberColumn(k, format="%+.1f %%") for k in perf.WINDOWS}
+            st.dataframe(show, hide_index=True, width="stretch", height=min(35 * len(show) + 40, 900), column_config={
+                "crypto": st.column_config.LinkColumn("crypto", display_text=r"symbol=(.*)USDT"),
+                "rang": st.column_config.NumberColumn("# " + ("volume" if MK["mode"] == "volume" else "cap"), format="%d"),
+                "market cap": st.column_config.NumberColumn("market cap", format="%.2f Md$"), **pc})
+            st.caption("Touche un nom pour ouvrir TradingView. « – » : pas de variation disponible. Une crypto qui a déjà fait +20 % en 4 h "
+                       "a souvent un stop lointain : regarde le graphique avant d'acheter. Pas un conseil financier.")
+            with st.expander("📋 Texte à copier"):
+                st.code(perf.cap_text(V, t0) if MK["mode"] == "market cap" else perf.text(M, "4 h" if mk_sort == "rang" else mk_sort, 30, t0),
+                        language=None)
+
+        with st.container(border=True):
+            st.markdown("**🔍 Qu'est-ce qui annonçait la hausse ?**")
+            st.caption("Pour chaque crypto : la plus forte hausse des dernières 24 h (du plus bas au plus haut), sa CAUSE PROBABLE (qui a acheté au "
+                       "départ, spot ou futures, levier, squeeze de shorts, Corée, actualité avant ou après), les indicateurs qui se sont "
+                       "allumés avant ou au début (et quelle part de la hausse il restait à faire à ce moment-là), ce qui a prévenu de la rechute, "
+                       "et les flux (spot, futures, Corée) avant, au plus bas, après et au sommet. Le bilan dit quels signaux arrivent tôt "
+                       "chez le plus de cryptos.")
+            pc1, pc2 = st.columns([3, 1])
+            st.session_state.setdefault("pr_l", precurseurs.DEFAULT)
+            pr_l = pc1.text_input("Cryptos", key="pr_l")
+            pr_tf = pc2.selectbox("Unité", ["5m", "15m"], index=0, format_func=TFN.get, key="pr_tf")
+            if st.session_state.get("pr_auto"):
+                st.caption(f"🚀 Rempli automatiquement avec les {st.session_state.pr_auto} cryptos qui sortent du lot (au dernier 🔄 Classer). "
+                           "Tu peux en ajouter ou en retirer.")
+            pr_fl = st.checkbox("Avec les flux futures / Corée (plus lent)", value=True, key="pr_fl")
+            if st.button("🔍 Chercher les signaux", key="pr_go", width="stretch"):
+                bar = st.progress(0.0, "Démarrage…")
+                try:
+                    st.session_state.res_pr = precurseurs.run(data.parse_list(pr_l), pr_tf, pr_fl, lambda f, t: bar.progress(min(f, 1.0), t))
+                except Exception as e:
+                    st.error(f"Échec : {type(e).__name__} : {e}"); st.session_state.res_pr = None
+                bar.empty()
+            PR = st.session_state.get("res_pr")
+            if PR:
+                S_ = precurseurs.summary(PR)
+                if len(S_):
+                    st.markdown("**Bilan** : signaux apparus tôt (avant le plus bas, ou avec au moins 75 % de la hausse encore à faire)")
+                    st.dataframe(S_.rename(columns={"tôt": "tôt (cryptos)", "présent": "présent (cryptos)"}), hide_index=True, width="stretch",
+                                 column_config={"hausse restante médiane %": st.column_config.NumberColumn(format="%.0f %%")})
+                T_ = precurseurs.reliability_table(PR)
+                if len(T_):
+                    st.markdown("**Fausses alertes** : après chaque allumage (sur ~3 jours), une vraie hausse a-t-elle suivi ? "
+                                "« hasard » = même chose en entrant à n'importe quel moment.")
+                    st.dataframe(T_[["fiable ?", "signal", "allumé", "hausses", "réussite %", "hasard %"]], hide_index=True, width="stretch",
+                                 column_config={c: st.column_config.NumberColumn(format="%.0f %%") for c in ("réussite %", "hasard %")})
+                for r in PR:
+                    if "erreur" in r: st.warning(f"{r['crypto']} : {r['erreur']}"); continue
+                    with st.expander(f"{r['crypto']} · {r['hausse %']:+.1f} % du {r['t bas'].tz_convert(TZ):%H:%M} au {r['t haut'].tz_convert(TZ):%H:%M}"
+                                     f" · maintenant {r['depuis le sommet %']:+.1f} % sous le sommet"):
+                        if r.get("cause"):
+                            st.markdown("**🔎 " + r["cause"]["texte"][0] + "**")
+                            for x_ in r["cause"]["texte"][1:]: st.markdown("- " + x_)
+                        for lab, T_ in (("Signaux haussiers", r["signaux"]), ("Après le sommet", r["alertes"])):
+                            if len(T_):
+                                st.markdown(f"**{lab}**")
+                                x_ = T_.copy(); x_["heure"] = x_.heure.dt.tz_convert(TZ).dt.strftime("%d/%m %H:%M"); x_["prix"] = x_.prix.map(fp)
+                                st.dataframe(x_.round(1), hide_index=True, width="stretch")
+                        if r["flux"] is not None and len(r["flux"]):
+                            st.markdown("**Flux**")
+                            st.dataframe(r["flux"][[c for c in precurseurs.FL_SHOW if c in r["flux"]]].round(3), width="stretch")
+                st.code(precurseurs.text(PR), language=None)
+
+    # ---------- 🧭 Narratifs : où va l'argent ? ----------
+    with mk_t2:
+        st.caption("Narratifs = catégories CoinGecko (IA, RWA, DeFi, Layer 2, memes…) d'au moins 300 M$. « 24 h » : évolution de la "
+                   "capitalisation totale du narratif (les plus grosses cryptos pèsent le plus, regarde « en tête »). "
+                   "Touche une ligne pour voir les cryptos qui attirent l'argent et celles qui ne sont pas encore parties.")
+        if st.button("🔄 Charger les narratifs", type="primary", key="nr_go", width="stretch"):
+            try:
+                st.session_state.res_nr = narratifs.categories()
+                st.session_state.nr_mem = {}
+            except Exception as e:
+                st.error(str(e)); st.session_state.res_nr = None
+        NR = st.session_state.get("res_nr")
+        if NR:
+            N, t0n = NR
+            c1, c2 = st.columns(2)
+            nr_side = c1.radio("Sens", ["🚀 Montent", "🔻 Baissent"], horizontal=True, key="nr_side")
+            nr_eco = c2.toggle("Masquer les écosystèmes (Solana, Base…)", value=True, key="nr_eco",
+                               help="Un écosystème regroupe tout ce qui tourne sur une blockchain : ce n'est pas un thème.")
+            V = N[~N["écosystème"]] if nr_eco else N
+            V = V.sort_values("24 h", ascending=nr_side.startswith("🔻")).reset_index(drop=True)
+            age = (pd.Timestamp.now(tz="UTC") - t0n).total_seconds() / 60
+            up_n = int((V["24 h"] > 0).sum())
+            st.markdown(f"<span class='small'>{len(V)} narratifs · {up_n} en hausse · {t0n.tz_convert(TZ):%H:%M} · source CoinGecko"
+                        + (f" · il y a {age:.0f} min, recharge pour mettre à jour" if age >= 10 else "") + "</span>",
+                        unsafe_allow_html=True)
+            ev = st.dataframe(V[["narratif", "24 h", "market cap $", "volume $", "en tête"]].assign(
+                                  **{"market cap $": V["market cap $"] / 1e9, "volume $": V["volume $"] / 1e9}),
+                              hide_index=True, width="stretch", height=min(35 * len(V) + 40, 500), key=f"nr_tab_{nr_side}_{nr_eco}",
+                              on_select="rerun", selection_mode="single-row", column_config={
+                                  "24 h": st.column_config.NumberColumn("24 h", format="%+.1f %%"),
+                                  "market cap $": st.column_config.NumberColumn("market cap", format="%.2f Md$"),
+                                  "volume $": st.column_config.NumberColumn("volume 24 h", format="%.2f Md$")})
+            rows_ = list(getattr(getattr(ev, "selection", None), "rows", []) or [])
+            if rows_ and rows_[0] < len(V):
+                st.session_state.nr_sel = V.id.iloc[rows_[0]]
+            sel = st.session_state.get("nr_sel")
+            if sel and sel in set(N.id):
+                row = N[N.id == sel].iloc[0]
+                mem = st.session_state.setdefault("nr_mem", {})
+                if sel not in mem or (pd.Timestamp.now(tz="UTC") - mem[sel][1]).total_seconds() > 300:
+                    try:
+                        with st.spinner(f"Lecture de {row.narratif}…"):
+                            mem[sel] = (narratifs.members(sel), pd.Timestamp.now(tz="UTC"))
+                    except Exception as e:
+                        st.error(str(e)); mem.pop(sel, None)
+                if sel in mem:
+                    S = narratifs.split(mem[sel][0])
+                    with st.container(border=True):
+                        st.markdown(f"#### 🧭 {row.narratif} · {row['24 h']:+.1f} % en 24 h")
+                        if S["n"] >= 3:
+                            kv([("Crypto typique 24 h", f"{S['med']:+.1f} %", "médiane"),
+                                ("En hausse", f"{S['up']:.0f} %", f"sur {S['n']} cryptos échangées"),
+                                ("Dernière heure", f"{S['med1']:+.1f} %", "médiane 1 h")])
+                        cfg = {"crypto": st.column_config.LinkColumn("crypto", display_text=r"symbol=(.*)USDT"),
+                               **{k: st.column_config.NumberColumn(k, format="%+.1f %%") for k in ("1 h", "24 h", "7 j")},
+                               "rotation %": st.column_config.NumberColumn("volume / cap", format="%.0f %%",
+                                                                           help="Part de la capitalisation échangée en 24 h : "
+                                                                                "élevé = l'argent arrive (ou sort) en masse."),
+                               "market cap": st.column_config.NumberColumn("market cap", format="%.2f M$")}
+
+                        def show_(R):
+                            D = pd.DataFrame({"crypto": "https://www.tradingview.com/chart/?symbol=" + R.crypto + "USDT",
+                                              "1 h": R["1 h"], "24 h": R["24 h"], "7 j": R["7 j"],
+                                              "rotation %": R["rotation %"], "market cap": R["market cap $"] / 1e6})
+                            if "démarre" in R: D["démarre"] = R["démarre"].map({True: "🟢 oui", False: ""})
+                            st.dataframe(D, hide_index=True, width="stretch", column_config=cfg)
+
+                        st.markdown("**🚀 Attirent l'argent** : plus fortes hausses 24 h, au-dessus de la crypto typique du narratif")
+                        if len(S["leaders"]): show_(S["leaders"])
+                        else: st.caption("Aucune.")
+                        st.markdown("**⏳ Pas encore parties** : moins de la moitié de la hausse du narratif, pas en chute (> −5 %), "
+                                    "pas déjà parties cette semaine (7 j < +30 %). « 🟢 démarre » : bouge plus que les autres "
+                                    "sur la dernière heure.")
+                        if len(S["late"]): show_(S["late"])
+                        else: st.caption("Aucune.")
+                        st.caption(S["msg"] + " Prix CoinGecko (toutes plateformes), un peu différents de TradingView. "
+                                   "Touche un nom pour ouvrir TradingView. Pas un conseil financier.")
+                        if S["n"] >= 3:
+                            with st.expander("📋 Texte à copier"):
+                                st.code(narratifs.text(row.narratif, row["24 h"], S, mem[sel][1]), language=None)
+            elif not sel:
+                st.caption("👆 Touche un narratif dans le tableau.")
