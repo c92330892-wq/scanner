@@ -726,7 +726,7 @@ with tab6:
     # ---------- 📉 RSI 1 h < 30 + divergence 15 min ----------
     st.markdown("---")
     st.markdown("**📉 RSI 1 h sous 30 puis divergence haussière RSI en 15 min**")
-    st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min sur les clôtures (creux 1 avec RSI < 30, "
+    st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min sur les clôtures (creux 1 avec RSI < 30 pendant que le RSI 1 h est encore sous 30, "
                "creux 2 dans les 4 h, plus bas ou au plus +0,5 %, RSI d'au moins 3 points plus haut, sans RSI > 50 entre les deux) → achat dès la clôture du creux 2. Stop −5 % ou sous le 2e creux, avec ou sans filtre moyenne 200 j, "
                "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, et un stop suiveur (−1 %, remonté dès +0,5 %), pas de limite de temps. "
                "1 an de bougies 15 min, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes.")
