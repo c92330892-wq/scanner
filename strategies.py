@@ -25,7 +25,9 @@ MIN_HIST = 90         # jours de cotation minimum (évite les premiers jours apr
 START = 1000.0        # capital de départ du test ($)
 W6 = 182              # fenêtre « 6 mois » en jours
 NAMES = {"s1": "1. Tendance de fond", "s2": "2. Rotation hebdomadaire", "s3": "3. Achat de panique"}
-ALLOC = {"s1": 0.4, "s2": 0.4, "s3": 0.2}       # répartition du portefeuille combiné
+# répartitions du portefeuille combiné (tendance / rotation / panique), sans rééquilibrage
+ALLOCS = {"40/40/20": {"s1": 0.4, "s2": 0.4, "s3": 0.2}, "50/0/50": {"s1": 0.5, "s2": 0.0, "s3": 0.5},
+          "30/0/70": {"s1": 0.3, "s2": 0.0, "s3": 0.7}, "0/0/100": {"s1": 0.0, "s2": 0.0, "s3": 1.0}}
 
 
 # ---------- données ----------
@@ -286,14 +288,19 @@ def run_all(P, risk=0.02):
         for lab, v in VARIANTS[s]:
             r = R[s] if not v else f(P, I, **kw, **v)
             R[s]["var"].append((lab, stats(r["eq"], r["trades"])))
-    E = sum(ALLOC[s] * R[s]["eq"] for s in FUN)
+    E = R["s1"]["eq"]
     btc = P["close"]["BTC"].reindex(E.index).ffill()
-    R["mix"] = dict(eq=E, stats=stats(E))
     R["btc"] = dict(eq=btc / btc.iloc[0] * START, stats=stats(btc / btc.iloc[0] * START))
     R["period"] = (E.index[0], E.index[-1])
     R["n"] = P["close"].shape[1]
     R["risk"] = risk
     return R
+
+
+def mix(R, alloc="40/40/20"):
+    """Portefeuille combiné : chaque stratégie gère sa part du capital, sans rééquilibrage."""
+    E = sum(ALLOCS[alloc][s] * R[s]["eq"] for s in FUN)
+    return dict(eq=E, stats=stats(E))
 
 
 # ---------- texte ----------
@@ -309,14 +316,14 @@ def _m(x):
     return f"x{x:.2f}"
 
 
-def report(R, capital=1000.0, miss=()):
+def report(R, capital=1000.0, miss=(), alloc="40/40/20"):
     a, b = R["period"]
     L = [f"💼 BILAN DES 3 STRATÉGIES · bougies journalières · {R['n']} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y}",
          f"Départ 1000 $ · 0,1 % par ordre · décisions à la clôture journalière (00 h UTC = 1 h / 2 h Paris), exécution à l'ouverture suivante "
          f"ou par ordre limite · risque par trade (stratégies 1 et 3) : {R['risk'] * 100:.0f} % du capital. "
          "Univers à chaque date : 100 plus gros volumes du top 300 actuel. ⚠️ Les cryptos mortes depuis ne sont pas dans le test : "
          "résultats un peu trop beaux, surtout pour la rotation.", ""]
-    rows = [(NAMES[s], R[s]["stats"]) for s in FUN] + [("Portefeuille 40/40/20", R["mix"]["stats"]), ("BTC acheté et gardé", R["btc"]["stats"])]
+    rows = [(NAMES[s], R[s]["stats"]) for s in FUN] + [(f"Portefeuille {alloc} (tendance / rotation / panique)", mix(R, alloc)["stats"]), ("BTC acheté et gardé", R["btc"]["stats"])]
     L.append("RÉSULTAT SUR TOUTE LA PÉRIODE (1000 $ au départ)")
     for n, st in rows:
         L.append(f"• {n} : {_eur(st['final'])} $ ({_m(st['mult'])}) · pire baisse {st['dd']:.0f} % · 1re moitié {st['A']:+.0f} % · "
@@ -335,10 +342,12 @@ def report(R, capital=1000.0, miss=()):
     L += ["", "SOLIDITÉ : mêmes règles, réglages voisins (si un seul réglage gagne, c'est de la chance)"]
     for s in FUN:
         L.append(f"• {NAMES[s]} : " + " · ".join(f"{lab} {_m(st['mult'])} (pire baisse {st['dd']:.0f} %)" for lab, st in R[s]["var"]))
-    L += ["", f"À FAIRE AUJOURD'HUI (selon les règles, pour {_eur(capital)} € répartis 40 / 40 / 20). « En cours » = ce que la stratégie "
+    L += ["", f"À FAIRE AUJOURD'HUI (selon les règles, pour {_eur(capital)} € répartis {alloc.replace("/", " / ")}). « En cours » = ce que la stratégie "
                "détient déjà ; si tu démarres, suis la ligne « Démarrage »."]
     for s in FUN:
-        stt, part = R[s]["state"], capital * ALLOC[s]
+        stt, part = R[s]["state"], capital * ALLOCS[alloc][s]
+        if part <= 0:
+            L.append(f"{NAMES[s]} : non utilisée dans cette répartition"); continue
         L.append(f"{NAMES[s]} ({_eur(part)} €) · BTC {'au-dessus de' if stt['regime'] else 'SOUS'} sa moyenne 200 j")
         for p in stt["pos"]:
             x = f"  – en cours : {p['crypto']} depuis le {p['entrée']:%d/%m/%y} à {_px(p['prix'])}, dernier {_px(p['dernier'])} ({p['résultat_pct']:+.0f} %)"

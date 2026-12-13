@@ -606,10 +606,11 @@ with tab6:
                "les plus fortes sur 4 et 12 semaines, parts égales ; tout en liquide si BTC est sous sa moyenne 200 j. · 3. **Achat de panique** "
                "(quelques jours) : après une journée à −15 % avec gros volume, ordre limite 3 % plus bas ; revente à +12 %, stop clôture −15 %, "
                "5 jours max. Bougies journalières, achat au comptant, 0,1 % par ordre. Long : 1 à 3 minutes.")
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns(3)
     sg_risk = c1.selectbox("Risque par trade (stratégies 1 et 3)", [0.01, 0.02, 0.03], index=1, key="sg_risk",
                            format_func=lambda r: f"{r * 100:.0f} % du capital" + (" (prudent)" if r == 0.01 else " (offensif)" if r == 0.03 else ""))
     sg_cap = c2.number_input("Capital (€)", min_value=100.0, value=1000.0, step=100.0, key="sg_cap")
+    sg_alloc = c3.selectbox("Répartition tendance / rotation / panique", list(strategies.ALLOCS), key="sg_alloc")
     if st.button("💼 Lancer le test et le plan du jour", key="sg_go", width="stretch"):
         bar = st.progress(0.0, text="Lecture des bougies journalières (~6 ans)…")
         try:
@@ -626,16 +627,16 @@ with tab6:
         if sg_risk not in SG["R"]:
             with st.spinner("Simulation des 3 stratégies…"):
                 SG["R"][sg_risk] = strategies.run_all(SG["P"], risk=sg_risk)
-        R = SG["R"][sg_risk]
+        R = dict(SG["R"][sg_risk], mix=strategies.mix(SG["R"][sg_risk], sg_alloc))
         kv([(strategies.NAMES[s] if s in strategies.NAMES else lab, f"x{R[s]['stats']['mult']:.2f}",
              f"pire baisse {R[s]['stats']['dd']:.0f} % · x5 en 6 mois {R[s]['stats']['x5']:.0f} % du temps")
-            for s, lab in (("s1", ""), ("s2", ""), ("s3", ""), ("mix", "Portefeuille 40/40/20"), ("btc", "BTC gardé"))])
+            for s, lab in (("s1", ""), ("s2", ""), ("s3", ""), ("mix", f"Portefeuille {sg_alloc}"), ("btc", "BTC gardé"))])
         Q = pd.DataFrame({lab: R[s]["eq"] for s, lab in (("s1", "1. Tendance"), ("s2", "2. Rotation"), ("s3", "3. Panique"),
-                                                           ("mix", "40/40/20"), ("btc", "BTC gardé"))})
+                                                           ("mix", sg_alloc), ("btc", "BTC gardé"))})
         fig = go.Figure([go.Scatter(x=Q.index, y=Q[c], name=c, mode="lines") for c in Q.columns])
         fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), yaxis_type="log", yaxis_title="$ (départ 1000, échelle log)",
                           legend=dict(orientation="h", y=-0.15))
         st.plotly_chart(fig, width="stretch")
         with st.expander("📋 Texte à copier (bilan + plan du jour)", expanded=True):
-            st.code(strategies.report(R, sg_cap, SG["miss"]), language=None)
+            st.code(strategies.report(R, sg_cap, SG["miss"], sg_alloc), language=None)
 
