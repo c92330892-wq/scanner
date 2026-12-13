@@ -173,12 +173,13 @@ def _one(r, tf, days, btc, t_start, with_funding, FX=None):
     listed = df.index[0] if df.index[0] > t_start + pd.Timedelta(days=2) else None
     fu, fst = funding(r.crypto, int(df.index[0].timestamp() * 1000)) if with_funding else (None, "inconnu")
     Fd = None
-    if FX is not None:                      # flux historiques (période FLOW_DAYS), données publiées avant l'entrée seulement
+    # flux historiques (période FLOW_DAYS), seulement si la crypto a des signaux dans cette période
+    if FX is not None and any(df.index[k] >= FX["start"] + pd.Timedelta(days=2) for k in pos):
         sf = FX["start"]
-        hc = flows.hl_coin(r.crypto)
+        hc = flows.hl_coin(r.crypto, FX["hl"])
         Fd = {"gate": flows.gate_stats(r.crypto, sf), "fund": flows.gate_funding_hist(r.crypto, sf),
               "up": flows.upbit_hours(f"KRW-{r.crypto}", sf) if r.crypto in FX["kr"] else None, "_usdt": FX["usdt"],
-              "hl": flows.hl_candles(hc, sf) if hc else None, "hlf": flows.hl_funding(hc, sf) if hc else None}
+              "hl": flows.hl_candles(hc, sf) if hc else None}
     close_h = d1.close if d1 is not None else None
     rows = []
     for k in pos:
@@ -211,7 +212,7 @@ def run(n=300, days=None, progress=None, with_funding=True, tf="1h", workers=8, 
     if with_flows:
         sf = pd.Timestamp.now(tz="UTC").floor("h") - pd.Timedelta(days=min(days, FLOW_DAYS))
         kr = flows.upbit_markets()
-        FX = dict(start=sf, kr=kr, usdt=flows.upbit_hours("KRW-USDT", sf) if kr else None)
+        FX = dict(start=sf, kr=kr, usdt=flows.upbit_hours("KRW-USDT", sf) if kr else None, hl=flows.hl_universe())
     with ThreadPoolExecutor(workers) as pool:
         futs = [(r.crypto, pool.submit(_one, r, tf, days, btc, t_start, with_funding, FX)) for _, r in M.iterrows()]
         for sym, fu_ in futs:

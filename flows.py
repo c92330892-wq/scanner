@@ -99,12 +99,29 @@ def upbit_hours(market, start):
     return s[~s.index.duplicated()].sort_index()
 
 
-def _hl(body):
-    """POST Hyperliquid /info (ne lève jamais) : json ou None."""
+_HL_LOCK, _HL_LOG = threading.Lock(), []      # Hyperliquid : 1200 de « poids » par minute et par IP
+HL_BUDGET = 1000                                 # on reste en dessous (marge)
+
+
+def _hl_wait(weight):
+    """Attend que la minute glissante laisse la place pour une requête de ce poids (tous fils confondus)."""
+    while True:
+        with _HL_LOCK:
+            now = time.time()
+            _HL_LOG[:] = [(t, w) for t, w in _HL_LOG if t > now - 60]
+            if sum(w for _t, w in _HL_LOG) + weight <= HL_BUDGET:
+                _HL_LOG.append((now, weight)); return
+            wait = _HL_LOG[0][0] + 60 - now
+        time.sleep(max(0.2, wait))
+
+
+def _hl(body, weight=20):
+    """POST Hyperliquid /info (ne lève jamais) : json ou None. weight = poids estimé de la requête."""
     for attempt in range(3):
+        _hl_wait(weight)
         try:
-            r = SESSION.post(HL, json=body, timeout=15)
-            if r.status_code == 429 and attempt < 2: time.sleep(2); continue
+            r = SESSION.post(HL, json=body, timeout=20)
+            if r.status_code == 429 and attempt < 2: time.sleep(10); continue
             return r.json() if r.status_code == 200 else None
         except Exception:
             if attempt < 2: time.sleep(1); continue
@@ -112,24 +129,25 @@ def _hl(body):
     return None
 
 
-_HL_NAMES = {}
+def hl_universe():
+    """Noms des perps Hyperliquid (ensemble vide si injoignable)."""
+    j = _hl({"type": "meta"})
+    return {x["name"] for x in j.get("universe", [])} if isinstance(j, dict) else set()
 
 
-def hl_coin(sym):
+def hl_coin(sym, universe):
     """Nom du perp Hyperliquid (BTC, ou kPEPE pour les tokens à tout petit prix, cotés par 1000) ou None."""
-    if "u" not in _HL_NAMES:
-        j = _hl({"type": "meta"})
-        _HL_NAMES["u"] = {x["name"] for x in j.get("universe", [])} if isinstance(j, dict) else set()
-    u = _HL_NAMES["u"]
-    return sym if sym in u else ("k" + sym if "k" + sym in u else None)
+    return sym if sym in universe else ("k" + sym if "k" + sym in universe else None)
 
 
 def hl_candles(coin, start):
-    """Bougies 1 h du perp Hyperliquid depuis `start` (Hyperliquid ne garde que les 5000 dernières) : close, volume en $."""
+    """Bougies 1 h du perp Hyperliquid depuis `start` (Hyperliquid ne garde que les 5000 dernières) : close (ramené
+    au prix d'un token : kPEPE ÷ 1000), volume en $. Une requête suffit en général (poids ≈ 20 + 1 par 60 bougies)."""
     rows, t = [], int(start.timestamp() * 1000)
     end = int(pd.Timestamp.now(tz="UTC").timestamp() * 1000)
-    for _ in range(15):
-        j = _hl({"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": t, "endTime": end}})
+    for _ in range(4):
+        j = _hl({"type": "candleSnapshot", "req": {"coin": coin, "interval": "1h", "startTime": t, "endTime": end}},
+                weight=20 + (end - t) // 3_600_000 // 60 + 1)
         if not isinstance(j, list) or not j: break
         rows += j
         last = max(int(x["t"]) for x in j)
@@ -137,27 +155,9 @@ def hl_candles(coin, start):
         t = last + 3_600_000
     if not rows: return None
     d = pd.DataFrame(rows)
-    c = pd.to_numeric(d.c, errors="coerce").to_numpy()
-    out = pd.DataFrame({"close": c, "vol_usd": pd.to_numeric(d.v, errors="coerce").to_numpy() * c},
+    c = pd.to_numeric(d.c, errors="coerce").to_numpy() / (1000 if coin.startswith("k") else 1)
+    out = pd.DataFrame({"close": c, "vol_usd": pd.to_numeric(d.v, errors="coerce").to_numpy() * (1000 if coin.startswith("k") else 1) * c},
                        index=pd.to_datetime(pd.to_numeric(d.t), unit="ms", utc=True))
-    return out[~out.index.duplicated()].sort_index()
-
-
-def hl_funding(coin, start):
-    """Funding horaire Hyperliquid (%) et prime du perp sur le prix de référence (%) depuis `start`."""
-    rows, t = [], int(start.timestamp() * 1000)
-    for _ in range(20):
-        j = _hl({"type": "fundingHistory", "coin": coin, "startTime": t})
-        if not isinstance(j, list) or not j: break
-        rows += j
-        last = max(int(x["time"]) for x in j)
-        if len(j) < 400 or last < t: break
-        t = last + 1
-    if not rows: return None
-    d = pd.DataFrame(rows)
-    out = pd.DataFrame({"funding": pd.to_numeric(d.fundingRate, errors="coerce").to_numpy() * 100,
-                        "prime": pd.to_numeric(d.premium, errors="coerce").to_numpy() * 100},
-                       index=pd.to_datetime(pd.to_numeric(d.time), unit="ms", utc=True))
     return out[~out.index.duplicated()].sort_index()
 
 
@@ -196,8 +196,8 @@ FLOW_FEATS = {
     "prime KR %": "écart du prix Upbit (Corée) avec le prix mondial",
     "prime KR 4 h (pts)": "évolution de la prime coréenne sur 4 h",
     "part Corée 24 h %": "volume Upbit / (Upbit + spot Binance) sur 24 h",
-    "funding HL %": "dernier funding horaire Hyperliquid (négatif = les vendeurs paient)",
-    "prime HL %": "écart du perp Hyperliquid avec le prix de référence (positif = acheteurs à levier pressés)",
+    "prime HL %": "écart du perp Hyperliquid avec le spot Binance, dernière heure terminée (positif = acheteurs à levier pressés)",
+    "prime HL 8 h %": "même écart en moyenne sur 8 h (ce qui fait le funding : positif = les acheteurs paient)",
     "volume HL / spot 24 h": "volume du perp Hyperliquid / volume spot Binance sur 24 h (élevé = hausse portée par le levier)",
     "volume HL 1 h ×": "volume Hyperliquid de la dernière heure terminée / médiane des 7 jours",
 }
@@ -258,12 +258,17 @@ def at_signal(F, df, k, bar_min, close_h=None):
             kr_usd = (w.vol_krw / usdt.close.reindex(w.index).ffill().bfill()).sum()
             bn = df.vol_usd.to_numpy()[max(0, k - 1440 // bar_min + 1):k + 1].sum()
             if np.isfinite(kr_usd) and kr_usd + bn > 0: out["part Corée 24 h %"] = kr_usd / (kr_usd + bn) * 100
-    # Hyperliquid : funding / prime déjà publiés à T ; bougies 1 h terminées avant T (début ≤ T − 1 h)
-    hf, hc = F.get("hlf"), F.get("hl")
-    if hf is not None and len(hf):
-        out["funding HL %"], out["prime HL %"] = _asof(hf.funding, T), _asof(hf.prime, T)
+    # Hyperliquid : bougies 1 h terminées avant T (début ≤ T − 1 h). Prime = perp Hyperliquid / spot Binance de la même heure.
+    hc = F.get("hl")
     if hc is not None and len(hc):
         th = T.floor("h") - pd.Timedelta(hours=1)               # début de la dernière bougie 1 h terminée avant T
+        if close_h is not None:
+            b = close_h.reindex(hc.index)
+            pr = (hc.close / b - 1) * 100
+            pr = pr[(pr.abs() < 20)]                                # écart absurde = autre token sous le même nom
+            if th in pr.index: out["prime HL %"] = pr[th]
+            w8 = pr[(pr.index <= th) & (pr.index > th - pd.Timedelta(hours=8))]
+            if len(w8) >= 6: out["prime HL 8 h %"] = w8.mean()
         w24 = hc[(hc.index <= th) & (hc.index > th - pd.Timedelta(hours=24))]
         if len(w24) >= 12:
             bn = df.vol_usd.to_numpy()[max(0, k - 1440 // bar_min + 1):k + 1].sum()
