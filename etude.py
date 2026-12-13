@@ -168,7 +168,8 @@ def _one(r, tf, days, btc, t_start, with_funding):
         x.update(crypto=r.crypto, t=t, res=res, r50=r50, r100=r100, w50=w50, w100=w100, risk=risk, up24=up,
                  age=(t - listed).total_seconds() / 86400 if listed is not None else 400.0,
                  fund=(fu.asof(t) if fu is not None and t >= fu.index[0] else np.nan),
-                 futures=fst, heure=t.tz_convert(TZ).hour)
+                 futures=fst, heure=t.tz_convert(TZ).hour,
+                 hist_j=(df.index[-1] - df.index[0]).total_seconds() / 86400)
         rows.append(x)
     return rows
 
@@ -311,11 +312,19 @@ def report(S, ST, nread):
          "Hausse atteinte après l'entrée au marché, dans les 24 h (avant toute sortie) : "
          + " · ".join(f"+{x} % ou plus : {(S.up24 >= x).mean() * 100:.0f} %" for x in (5, 10, 20)), "",
          "COMPARAISON DES ENTRÉES"]
+    if "hist_j" in S:
+        hj = S.groupby("crypto").hist_j.first()
+        short = int((hj < 0.9 * days).sum())
+        nA, nB = int((S["période"] == "A").sum()), int((S["période"] == "B").sum())
+        L.insert(-2, f"Données : {short}/{len(hj)} cryptos ont moins de {0.9 * days:.0f} jours d'historique (listing récent ou historique coupé) · "
+                     f"signaux A {nA} / B {nB}" + (" ⚠️ B a nettement plus de signaux : marché plus agité, ou historique incomplet au début"
+                                                     if nB > 1.5 * nA else ""))
     for col, lab in ENTRIES.items():
         b_ = ST[col][0]
         filled = S[col].notna().mean() * 100
         wt = S["w" + col[1:]].median() if col != "res" else np.nan
-        L.append(f"• {lab} : rempli {filled:.0f} %" + (f" (attente médiane {wt:.0f} h)" if wt == wt else "") + " · "
+        wtxt = "" if wt != wt else f" (attente médiane {wt * 60:.0f} min)" if wt < 1 else f" (attente médiane {wt:.1f} h)"
+        L.append(f"• {lab} : rempli {filled:.0f} %" + wtxt + " · "
                  + (f"A {f(b_['€ A'].iloc[0])} € ({b_['gagnants % A'].iloc[0]:.0f} % gagnants) · B {f(b_['€ B'].iloc[0])} ± {b_['marge B'].iloc[0]:.1f} € "
                     f"({b_['gagnants % B'].iloc[0]:.0f} % gagnants)" if len(b_) else "aucun trade"))
     for col in ("r50", "r100"):
