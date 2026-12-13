@@ -500,9 +500,9 @@ with tab5:
         if st.button("💥 Chercher les pumps", type="primary", key="pp_go", width="stretch"):
             bar = st.progress(0.0, text="Lecture des bougies 1 h sur 12 mois…")
             try:
-                E_, nread_, miss_, src_ = pumps.scan(pp_n, 365, float(pp_thr),
+                E_, nread_, miss_, src_, SIG_ = pumps.scan(pp_n, 365, float(pp_thr),
                                                      progress=lambda i, n: bar.progress(i / n, text=f"Lecture des bougies… {i}/{n}"))
-                st.session_state.res_pp = dict(E=E_, nread=nread_, miss=miss_, thr=pp_thr, n=pp_n, t=pd.Timestamp.now(tz="UTC"))
+                st.session_state.res_pp = dict(E=E_, SIG=SIG_, nread=nread_, miss=miss_, thr=pp_thr, n=pp_n, t=pd.Timestamp.now(tz="UTC"))
             except Exception as e:
                 st.error(str(e)); st.session_state.res_pp = None
             bar.empty()
@@ -535,5 +535,18 @@ with tab5:
                     pp_show(E.sort_values("début", ascending=False), min(35 * len(E) + 40, 600))
                 with st.expander("📋 Texte à copier"):
                     st.code(pumps.text(E, 20, PP["thr"], PP["n"], PP["t"]), language=None)
+                st.markdown("**🔬 Était-il possible d'entrer en cours de montée ?** Trois déclencheurs testés sur toute l'année, "
+                            "pendant les pumps ET en dehors (faux départs compris)")
+                st.caption(" · ".join(f"{k} = {v}" for k, v in pumps.TRIG.items()) + ". Sorties : "
+                           + " · ".join(f"{k} = {v}" for k, v in pumps.EXITS.items()) + f". Frais {pumps.FEES} % inclus, € pour 10 € risqués.")
+                ST = pumps.stats(PP["SIG"])
+                if len(ST):
+                    st.dataframe(ST.round(2), width="stretch", column_config={
+                        **{k: st.column_config.NumberColumn(k, format="%.1f %%") for k in ("dans un pump", "+50 % en 24 h",
+                                                                                         "gagnants suiveur %", "gagnants fixe %")},
+                        **{k: st.column_config.NumberColumn(k, format="%+.2f €") for k in ("suiveur €", "fixe €")},
+                        "signaux": st.column_config.NumberColumn("signaux", format="%d")})
+                with st.expander("📋 Prémices et entrées : texte à copier (top 20)"):
+                    st.code(pumps.study_text(E, PP["SIG"], 20), language=None)
                 st.caption("Le top market cap est celui d'AUJOURD'HUI : une crypto qui a pumpé puis coulé hors du top n'apparaît pas. "
                            "Pas un conseil financier.")
