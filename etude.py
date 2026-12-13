@@ -192,7 +192,7 @@ def study(S):
         R["tient"] = (R["€ A"] > base_["€ A"].iloc[0] + 0.3) & (R["€ B"] > base_["€ B"].iloc[0] + 0.3) & (R["€ B"] > 0)
         R = R.sort_values("€ A", ascending=False).reset_index(drop=True)
     # combinaisons : les 6 meilleurs critères sur A, par 2 et par 3, choisies sur A, vérifiées sur B
-    top = [c for c in conds if len(R) and c[0] in set(R.critère.head(6))]
+    top = [c for c in conds if len(R) and c[0] != "famille" and c[0] in set(R[R.critère != "famille"].critère.head(6))]   # famille = écart au plus haut 90 j regroupé : doublon
     combos = []
     from itertools import combinations
     for kk in (2, 3):
