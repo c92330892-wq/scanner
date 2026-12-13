@@ -8,7 +8,11 @@ Sortie : objectif +2 / +3 / +4 / +5 % (ordre limite) ou stop −5 % (alarme puis
 l'ouverture), sans limite de temps : on reste en position tant que ni l'un ni l'autre n'est touché. Dans une bougie, le stop
 passe avant l'objectif. 0,1 % par ordre. Trades pas encore terminés à la fin des données : comptés à part (« en cours »).
 Volume : plus gros volume 1 h pendant les heures à RSI < 30 (du signal jusqu'à l'achat), divisé par le volume 1 h moyen
-des 7 jours avant le signal (connu avant l'achat)."""
+des 7 jours avant le signal (connu avant l'achat).
+Variantes (les mêmes règles, simulées séparément) :
+- « tend » : on n'achète que si la dernière clôture journalière connue est au-dessus de sa moyenne 200 jours ;
+- « creux » : stop 0,3 % sous le 2e creux au lieu de −5 %, mais toujours entre −1 % et −5 % du prix d'achat.
+Comparaison en € pour 10 € risqués : la taille de position est choisie pour perdre 10 € au stop (frais compris)."""
 import numpy as np
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 2
+VERSION = 3
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -26,6 +30,10 @@ PIV = 3               # creux : plus bas des 3 bougies avant et des 3 après
 GAP = (4, 48)         # creux précédent entre 1 h et 12 h avant
 MIN_N = 30
 TZ = "Europe/Paris"
+MARGE = 0.003         # stop « creux » : 0,3 % sous le 2e creux
+STOP_MIN = 0.01
+VARS = {"base": "stop −5 %, toutes tendances", "tend": "stop −5 %, au-dessus de la moyenne 200 j",
+        "creux": "stop sous le 2e creux, toutes tendances", "tend+creux": "stop sous le 2e creux, au-dessus de la moyenne 200 j"}
 DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, ETH, BTC, XRP, LTC, LINK, QNT"
 
 
@@ -33,10 +41,16 @@ def _net(px, E):
     return (px * (1 - COST) / (E * (1 + COST)) - 1) * 100
 
 
-def _trade(o, h, l, f, E):
+def _stop(E, p2, var):
+    """Prix du stop : −5 % fixe, ou 0,3 % sous le 2e creux borné entre −1 % et −5 %."""
+    if "creux" not in var: return E * (1 - STOP)
+    return min(max(p2 * (1 - MARGE), E * (1 - STOP)), E * (1 - STOP_MIN))
+
+
+def _trade(o, h, l, f, E, S=None):
     """Pour chaque objectif : (résultat net %, motif, bougie de sortie), ou None si ni objectif ni stop touché (en cours).
     Achat à l'ouverture E de la bougie f, sans limite de temps."""
-    S = E * (1 - STOP)
+    if S is None: S = E * (1 - STOP)
     oo, hh, ll = o[f:], h[f:], l[f:]
     js = np.flatnonzero(ll <= S)
     js = js[0] if len(js) else -1
@@ -85,50 +99,71 @@ def _coin(sym, days):
         if l[i] < l[i - PIV:i].min() and l[i] <= l[i + 1:i + PIV + 1].min() and np.isfinite(r15[i]):
             piv.append(i)
     piv = np.array(piv, dtype=int)
+    # tendance de fond : clôture journalière > moyenne 200 j, connue à la clôture du jour (index = ouverture)
+    try:
+        dd, _ = data.candles(sym, "1d", days + 260, fetchers=fx)
+    except Exception:
+        dd = None
+    if dd is not None and len(dd):
+        dd = dd[~dd.index.duplicated()]
+        upd = (dd.close > dd.close.rolling(200).mean()).to_numpy()
+        kd = dd.index + pd.Timedelta(days=1)
+    else:
+        upd, kd = np.zeros(0, bool), pd.DatetimeIndex([], tz="UTC")
+
+    def up_at(t):
+        j = kd.searchsorted(t, side="right") - 1
+        return bool(j >= 0 and upd[j])
+
     rows, live = [], []
-    t_start = idx[-1] - pd.Timedelta(days=days)
-    busy_until = -1
-    for t0, vb in zip(starts, sbase):
-        if t0 < t_start: continue
-        k0 = idx.searchsorted(t0)                           # 1re bougie 15 min après la clôture de l'heure du signal
-        kend = min(k0 + WIN, n)
-        # creux dont la confirmation (i + 3) tombe dans la fenêtre
-        cand = piv[(piv + PIV >= k0) & (piv + PIV < kend)]
-        done = False
-        for p2 in cand:
-            if p2 + PIV + 1 <= busy_until: continue          # déjà en position sur cette crypto
-            prevp = piv[(piv < p2) & (piv >= p2 - GAP[1]) & (piv <= p2 - GAP[0])]
-            if not len(prevp): continue
-            p1 = prevp[-1]
-            if not (l[p2] < l[p1] and r15[p2] > r15[p1]): continue
-            f = p2 + PIV + 1                                  # achat à l'ouverture après la confirmation
-            tconf = idx[p2 + PIV] + pd.Timedelta(minutes=15)
-            m = (known >= t0) & (known <= tconf)
-            rmin = np.nanmin(r1v[m]) if m.any() else np.nan
-            mb = m & below
-            vol = hv[mb].max() / vb if mb.any() and vb > 0 else np.nan
-            info = dict(crypto=sym, signal=t0, creux1=idx[p1], prix1=l[p1], rsi1=r15[p1], creux2=idx[p2], prix2=l[p2], rsi2=r15[p2],
-                        rsi1h_min=rmin, vol=vol)
-            if f >= n:
-                live.append(dict(info, état="divergence confirmée : acheter à l'ouverture", prix=c[-1])); done = True; break
-            E = o[f]
-            X = _trade(o, h, l, f, E)
-            r = dict(info, t=idx[f], E=E)
-            for t, x in X.items():
-                k = int(round(t * 100))
-                r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = (x[0], x[1], (x[2] - f + 1) / 4) if x else (np.nan, "en cours", np.nan)
-            rows.append(r)
-            if any(x is None for x in X.values()):
-                live.append(dict(info, état="en cours", t=idx[f], E=E)); busy_until = n
-            else:
-                busy_until = max(x[2] for x in X.values())
-            done = True
-            break
-        if not done and kend >= n:
-            mb = (known >= t0) & below
-            live.append(dict(crypto=sym, signal=t0, état="RSI 1 h < 30 : surveiller une divergence 15 min",
-                             rsi1h_min=np.nanmin(r1v[known >= t0]), fin=t0 + pd.Timedelta(hours=48),
-                             vol=hv[mb].max() / vb if vb > 0 else np.nan))
+    for var in VARS:
+        t_start = idx[-1] - pd.Timedelta(days=days)
+        busy_until = -1
+        for t0, vb in zip(starts, sbase):
+            if t0 < t_start: continue
+            k0 = idx.searchsorted(t0)                           # 1re bougie 15 min après la clôture de l'heure du signal
+            kend = min(k0 + WIN, n)
+            # creux dont la confirmation (i + 3) tombe dans la fenêtre
+            cand = piv[(piv + PIV >= k0) & (piv + PIV < kend)]
+            done = False
+            for p2 in cand:
+                if p2 + PIV + 1 <= busy_until: continue          # déjà en position sur cette crypto
+                prevp = piv[(piv < p2) & (piv >= p2 - GAP[1]) & (piv <= p2 - GAP[0])]
+                if not len(prevp): continue
+                p1 = prevp[-1]
+                if not (l[p2] < l[p1] and r15[p2] > r15[p1]): continue
+                f = p2 + PIV + 1                                  # achat à l'ouverture après la confirmation
+                tconf = idx[p2 + PIV] + pd.Timedelta(minutes=15)  # clôture de la bougie de confirmation
+                if "tend" in var and not up_at(tconf): continue
+                m = (known >= t0) & (known <= tconf)
+                rmin = np.nanmin(r1v[m]) if m.any() else np.nan
+                mb = m & below
+                vol = hv[mb].max() / vb if mb.any() and vb > 0 else np.nan
+                info = dict(crypto=sym, signal=t0, creux1=idx[p1], prix1=l[p1], rsi1=r15[p1], creux2=idx[p2], prix2=l[p2], rsi2=r15[p2],
+                            rsi1h_min=rmin, vol=vol, var=var, tend=up_at(tconf))
+                if f >= n:
+                    live.append(dict(info, état="divergence confirmée : acheter à l'ouverture", prix=c[-1])); done = True; break
+                E = o[f]
+                S = _stop(E, l[p2], var)
+                X = _trade(o, h, l, f, E, S)
+                risk = -_net(S, E)                            # perte nette au stop, en %
+                r = dict(info, t=idx[f], E=E, S=S, risque=risk)
+                for t, x in X.items():
+                    k = int(round(t * 100))
+                    r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = (x[0], x[1], (x[2] - f + 1) / 4) if x else (np.nan, "en cours", np.nan)
+                    r[f"e{k}"] = r[f"r{k}"] / risk * 10            # € pour 10 € risqués
+                rows.append(r)
+                if any(x is None for x in X.values()):
+                    live.append(dict(info, état="en cours", t=idx[f], E=E, S=S)); busy_until = n
+                else:
+                    busy_until = max(x[2] for x in X.values())
+                done = True
+                break
+            if not done and kend >= n:
+                mb = (known >= t0) & below
+                live.append(dict(crypto=sym, signal=t0, état="RSI 1 h < 30 : surveiller une divergence 15 min",
+                                 rsi1h_min=np.nanmin(r1v[known >= t0]), fin=t0 + pd.Timedelta(hours=48),
+                                 vol=hv[mb].max() / vb if vb > 0 else np.nan, var=var, tend=up_at(idx[-1] + pd.Timedelta(minutes=15))))
     return pd.DataFrame(rows), live, (idx[-1] - idx[0]).days
 
 
@@ -160,11 +195,6 @@ def _agg(X, col):
     return dict(n=len(r), m=r.mean(), win=(r > 0).mean() * 100, marge=1.96 * r.std() / np.sqrt(len(r)) if len(r) > 1 else np.nan)
 
 
-def _e(pct):
-    """% par trade → € pour 10 € risqués (risque = stop de 5 %)."""
-    return pct / (STOP * 100) * 10
-
-
 def be(t):
     """% de gagnants nécessaire pour ne rien perdre : gain net à l'objectif contre perte nette au stop."""
     g, p = _net(1 + t, 1), -_net(1 - STOP, 1)
@@ -183,10 +213,12 @@ def _vx(v):
     return f", volume ×{v:.1f}" if np.isfinite(v) else ""
 
 
-def report(T, live, miss, hist):
-    if not len(T): return "Aucun trade : pas de données ou pas de signal."
+def report(V, live, miss, hist):
+    if not len(V): return "Aucun trade : pas de données ou pas de signal."
+    T = V[V["var"] == "base"].copy()
+    if not len(T): return "Aucun trade dans la version de base."
     a, b = T.t.min().tz_convert(TZ), T.t.max().tz_convert(TZ)
-    L = [f"📉 RSI 1 h < 30 + DIVERGENCE 15 MIN · {T.crypto.nunique()} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y} · {len(T)} trades",
+    L = [f"📉 RSI 1 h < 30 + DIVERGENCE 15 MIN · {T.crypto.nunique()} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y} · {len(T)} trades (version de base)",
          "Signal : clôture 1 h avec RSI < 30, puis dans les 48 h une divergence haussière RSI 15 min (creux plus bas, RSI plus haut), "
          "confirmée par 3 bougies sans nouveau plus bas → achat à l'ouverture suivante. Stop −5 %, objectif +2 à +5 % (ordre limite), "
          "pas de limite de temps (en position tant que ni l'un ni l'autre n'est touché). 0,1 % par ordre. "
@@ -203,7 +235,7 @@ def report(T, live, miss, hist):
         ok = A["n"] >= MIN_N and B["n"] >= MIN_N
         flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "  "
         L.append(f"{flag} +{t * 100:.0f} % : A {A['m']:+.2f} % ({A['win']:.0f} % gagnants, {A['n']}) · B {B['m']:+.2f} ± {B['marge']:.2f} % "
-                 f"({B['win']:.0f} % gagnants, {B['n']}) · soit B {_e(B['m']):+.2f} € pour 10 € risqués · "
+                 f"({B['win']:.0f} % gagnants, {B['n']}) · soit B {_agg(T[T['période'] == 'B'], f'e{k}')['m']:+.2f} € pour 10 € risqués · "
                  f"sorties : objectif {mot.get('objectif', 0):.0f} %, stop {mot.get('stop', 0):.0f} %, encore en cours {mot.get('en cours', 0):.0f} % · "
                  f"durée médiane {du.median():.0f} h, 1 fois sur 10 plus de {du.quantile(0.9) / 24:.0f} j")
         if ok and A["m"] > bm: best, bm = t, A["m"]
@@ -211,6 +243,26 @@ def report(T, live, miss, hist):
         L.append("Pas assez de trades pour conclure (30 minimum par moitié).")
         best = 0.03
     col = f"r{int(round(best * 100))}"
+    # variantes : comparées en € pour 10 € risqués (le stop « creux » est plus court, donc la position plus grosse)
+    L += ["", "VARIANTES (€ gagnés ou perdus par trade pour 10 € risqués, frais compris ; ✅ = positif sur A et B, ⭐ = B positif même au bas de la marge)"]
+    bv, bvt, bvm = "base", best, -1e9
+    for var, lab in VARS.items():
+        X = V[V["var"] == var]
+        if not len(X): L.append(f"• {lab} : aucun trade"); continue
+        rk = X.risque.median()
+        L.append(f"{lab} · {len(X)} trades · stop médian −{rk:.1f} % (frais compris)")
+        for t in TARGETS:
+            k = int(round(t * 100))
+            A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
+            ok = A["n"] >= MIN_N and B["n"] >= MIN_N
+            flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants, {A['n']})" if A["n"] else "pas de trade"
+            fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
+            L.append(f"   {flag} +{k} % : A {fa} · B {fb}")
+            if ok and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+    nt = V[V["var"] == "base"].groupby("crypto").tend.any()
+    if (~nt).any(): L.append("   (jamais au-dessus de la moyenne 200 j pendant les signaux, ou moins de 200 j d'historique : " + ", ".join(nt[~nt].index) + ")")
+    L.append(f"→ Meilleure sur A : {VARS[bv]}, objectif +{bvt * 100:.0f} % (à juger sur B ci-dessus).")
     L += ["", f"PLUS LE RSI 1 H EST BAS, MIEUX C'EST ? (objectif +{best * 100:.0f} %, choisi sur A)"]
     T["_z"] = pd.cut(T.rsi1h_min, [-1, 20, 25, 30], labels=["RSI 1 h ≤ 20", "20 à 25", "25 à 30"])
     for z, X in T.groupby("_z", observed=True):
@@ -234,17 +286,20 @@ def report(T, live, miss, hist):
           f"à {r.prix1:.6g} (RSI 15 min {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} à {r.prix2:.6g} (RSI 15 min {r.rsi2:.0f}) · "
           f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {r.E:.6g} · stop {r.E * (1 - STOP):.6g} · résultat +{best * 100:.0f} % visé : "
           f"{r[col]:+.2f} % ({r['m' + col[1:]]})"]
-    if len(live):
-        L += ["", "AUJOURD'HUI"]
-        for x in live.itertuples():
+    lv = live[live["var"] == bv] if len(live) else live
+    if len(lv):
+        L += ["", f"AUJOURD'HUI (variante {VARS[bv]}, objectif +{bvt * 100:.0f} %)"]
+        for x in lv.itertuples():
             if x.état.startswith("RSI"):
+                tw = "" if "tend" not in bv or x.tend else " · ⚠️ sous la moyenne 200 j : ne pas acheter"
                 L.append(f"• {x.crypto} : RSI 1 h < 30 depuis le {x.signal.tz_convert(TZ):%d/%m %H:%M} (min {x.rsi1h_min:.0f}{_vx(x.vol)}) · "
-                         f"surveiller une divergence 15 min jusqu'au {x.fin.tz_convert(TZ):%d/%m %H:%M}")
+                         f"surveiller une divergence 15 min jusqu'au {x.fin.tz_convert(TZ):%d/%m %H:%M}{tw}")
             elif x.état.startswith("divergence"):
+                S = _stop(x.prix, x.prix2, bv)
                 L.append(f"• {x.crypto} : ➜ divergence confirmée (creux {x.prix2:.6g}, RSI 15 min {x.rsi1:.0f} → {x.rsi2:.0f}) : acheter vers {x.prix:.6g}, "
-                         f"stop {x.prix * (1 - STOP):.6g}, objectif +{best * 100:.0f} % = {x.prix * (1 + best):.6g}")
+                         f"stop {S:.6g} ({(S / x.prix - 1) * 100:+.1f} %), objectif +{bvt * 100:.0f} % = {x.prix * (1 + bvt):.6g}")
             else:
                 L.append(f"• {x.crypto} : position du test en cours depuis le {x.t.tz_convert(TZ):%d/%m %H:%M} à {x.E:.6g} · "
-                         f"stop {x.E * (1 - STOP):.6g} · objectif +{best * 100:.0f} % = {x.E * (1 + best):.6g}")
+                         f"stop {x.S:.6g} · objectif +{bvt * 100:.0f} % = {x.E * (1 + bvt):.6g}")
     if miss: L += ["", "Sans données : " + ", ".join(miss)]
     return "\n".join(L)

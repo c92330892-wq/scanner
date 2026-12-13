@@ -680,7 +680,8 @@ with tab6:
     st.markdown("---")
     st.markdown("**📉 RSI 1 h sous 30 puis divergence haussière RSI en 15 min**")
     st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min (creux plus bas, RSI plus haut), confirmée par "
-               "3 bougies sans nouveau plus bas → achat. Stop −5 %, objectifs +2 / +3 / +4 / +5 % comparés, pas de limite de temps. "
+               "3 bougies sans nouveau plus bas → achat. Stop −5 % ou sous le 2e creux, avec ou sans filtre moyenne 200 j, "
+               "objectifs +2 / +3 / +4 / +5 % comparés, pas de limite de temps. "
                "1 an de bougies 15 min, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes.")
     rd_list = st.text_input("Cryptos", value=rsidiv.DEFAULT, key="rd_list")
     if st.button("📉 Lancer le test RSI + divergence", key="rd_go", width="stretch"):
