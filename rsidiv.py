@@ -6,7 +6,9 @@ que le creux précédent (1 h à 12 h avant), avec un RSI 15 min plus haut. Le c
 nouveau plus bas : achat à l'ouverture de la bougie suivante (pas de regard vers le futur). Une entrée par épisode.
 Sortie : objectif +2 / +3 / +4 / +5 % (ordre limite) ou stop −5 % (alarme puis vente au marché ; un gap sous le stop sort à
 l'ouverture), sans limite de temps : on reste en position tant que ni l'un ni l'autre n'est touché. Dans une bougie, le stop
-passe avant l'objectif. 0,1 % par ordre. Trades pas encore terminés à la fin des données : comptés à part (« en cours »)."""
+passe avant l'objectif. 0,1 % par ordre. Trades pas encore terminés à la fin des données : comptés à part (« en cours »).
+Volume : plus gros volume 1 h pendant les heures à RSI < 30 (du signal jusqu'à l'achat), divisé par le volume 1 h moyen
+des 7 jours avant le signal (connu avant l'achat)."""
 import numpy as np
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor
@@ -14,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 1
+VERSION = 2
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -62,14 +64,18 @@ def _coin(sym, days):
     r15 = rsi(df.close).to_numpy()
     # RSI 1 h sur des heures complètes (4 bougies de 15 min), connu à la clôture de l'heure
     g = idx.floor("h")
-    H = df.groupby(g).agg(c=("close", "last"), n=("close", "size"))
+    H = df.groupby(g).agg(c=("close", "last"), n=("close", "size"), v=("volume", "sum"))
     H = H[H.n == 4]
+    # volume 1 h moyen des 7 jours (168 h complètes) AVANT chaque heure
+    vbase = H.v.rolling(168, min_periods=120).mean().shift(1).to_numpy()
+    hv = H.v.to_numpy()
     r1 = rsi(H.c)
     known = H.index + pd.Timedelta(hours=1)                 # heure de clôture
     # épisodes : 1re clôture 1 h < 30 après une clôture ≥ 30
     below = (r1 < 30).to_numpy()
     prev = np.r_[False, below[:-1]]
-    starts = known[below & ~prev]
+    st = below & ~prev
+    starts, sbase = known[st], vbase[st]
     # minimum du RSI 1 h connu jusqu'à chaque instant (pour « plus c'est bas, mieux c'est »)
     r1v = r1.to_numpy()
     # creux 15 min confirmés
@@ -82,7 +88,7 @@ def _coin(sym, days):
     rows, live = [], []
     t_start = idx[-1] - pd.Timedelta(days=days)
     busy_until = -1
-    for t0 in starts:
+    for t0, vb in zip(starts, sbase):
         if t0 < t_start: continue
         k0 = idx.searchsorted(t0)                           # 1re bougie 15 min après la clôture de l'heure du signal
         kend = min(k0 + WIN, n)
@@ -99,8 +105,10 @@ def _coin(sym, days):
             tconf = idx[p2 + PIV] + pd.Timedelta(minutes=15)
             m = (known >= t0) & (known <= tconf)
             rmin = np.nanmin(r1v[m]) if m.any() else np.nan
+            mb = m & below
+            vol = hv[mb].max() / vb if mb.any() and vb > 0 else np.nan
             info = dict(crypto=sym, signal=t0, creux1=idx[p1], prix1=l[p1], rsi1=r15[p1], creux2=idx[p2], prix2=l[p2], rsi2=r15[p2],
-                        rsi1h_min=rmin)
+                        rsi1h_min=rmin, vol=vol)
             if f >= n:
                 live.append(dict(info, état="divergence confirmée : acheter à l'ouverture", prix=c[-1])); done = True; break
             E = o[f]
@@ -117,8 +125,10 @@ def _coin(sym, days):
             done = True
             break
         if not done and kend >= n:
+            mb = (known >= t0) & below
             live.append(dict(crypto=sym, signal=t0, état="RSI 1 h < 30 : surveiller une divergence 15 min",
-                             rsi1h_min=np.nanmin(r1v[known >= t0]), fin=t0 + pd.Timedelta(hours=48)))
+                             rsi1h_min=np.nanmin(r1v[known >= t0]), fin=t0 + pd.Timedelta(hours=48),
+                             vol=hv[mb].max() / vb if vb > 0 else np.nan))
     return pd.DataFrame(rows), live, (idx[-1] - idx[0]).days
 
 
@@ -161,6 +171,18 @@ def be(t):
     return p / (g + p) * 100
 
 
+def _grp(fl, z, X, col):
+    def f(G):
+        if not G["n"]: return "pas de trade"
+        mg = f" ± {G['marge']:.2f}" if np.isfinite(G["marge"]) else ""
+        return f"{G['m']:+.2f}{mg} % ({G['n']} trades, {G['win']:.0f} % gagnants)"
+    return f"{fl}{z} : A {f(_agg(X[X['période'] == 'A'], col))} · B {f(_agg(X[X['période'] == 'B'], col))}"
+
+
+def _vx(v):
+    return f", volume ×{v:.1f}" if np.isfinite(v) else ""
+
+
 def report(T, live, miss, hist):
     if not len(T): return "Aucun trade : pas de données ou pas de signal."
     a, b = T.t.min().tz_convert(TZ), T.t.max().tz_convert(TZ)
@@ -192,8 +214,14 @@ def report(T, live, miss, hist):
     L += ["", f"PLUS LE RSI 1 H EST BAS, MIEUX C'EST ? (objectif +{best * 100:.0f} %, choisi sur A)"]
     T["_z"] = pd.cut(T.rsi1h_min, [-1, 20, 25, 30], labels=["RSI 1 h ≤ 20", "20 à 25", "25 à 30"])
     for z, X in T.groupby("_z", observed=True):
+        L.append(_grp("• ", z, X, col))
+    L += ["", f"VOLUME PENDANT LE RSI < 30 (plus grosse bougie 1 h ÷ volume 1 h moyen des 7 jours d'avant, objectif +{best * 100:.0f} %)"]
+    T["_v"] = pd.cut(T.vol, [0, 2, 4, np.inf], right=False, labels=["moins de 2 fois", "2 à 4 fois", "4 fois ou plus"])
+    for z, X in T.groupby("_v", observed=True):
         A, B = _agg(X[X["période"] == "A"], col), _agg(X[X["période"] == "B"], col)
-        L.append(f"• {z} : A {A['m']:+.2f} % ({A['n']}) · B {B['m']:+.2f} ± {B['marge']:.2f} % ({B['n']}, {B['win']:.0f} % gagnants)")
+        fl = "✅ " if A["n"] >= MIN_N and B["n"] >= MIN_N and A["m"] > 0 and B["m"] > 0 else "• "
+        L.append(_grp(fl, z, X, col))
+    if T.vol.isna().any(): L.append(f"   ({T.vol.isna().sum()} trades sans volume de référence : début d'historique)")
     L += ["", f"PAR CRYPTO (objectif +{best * 100:.0f} %, toute la période)"]
     for s, X in sorted(T.groupby("crypto"), key=lambda x: -x[1][col].mean()):
         g = _agg(X, col)
@@ -201,7 +229,7 @@ def report(T, live, miss, hist):
     # exemple réel : le dernier trade
     r = T[T[col].notna()].sort_values("t").iloc[-1]
     L += ["", "EXEMPLE RÉEL (dernier trade du test)",
-          f"{r.crypto} · signal RSI 1 h < 30 le {r.signal.tz_convert(TZ):%d/%m %H:%M} (minimum {r.rsi1h_min:.0f}) · creux 1 {r.creux1.tz_convert(TZ):%d/%m %H:%M} "
+          f"{r.crypto} · signal RSI 1 h < 30 le {r.signal.tz_convert(TZ):%d/%m %H:%M} (minimum {r.rsi1h_min:.0f}{_vx(r.vol)}) · creux 1 {r.creux1.tz_convert(TZ):%d/%m %H:%M} "
           f"à {r.prix1:.6g} (RSI 15 min {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} à {r.prix2:.6g} (RSI 15 min {r.rsi2:.0f}) · "
           f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {r.E:.6g} · stop {r.E * (1 - STOP):.6g} · résultat +{best * 100:.0f} % visé : "
           f"{r[col]:+.2f} % ({r['m' + col[1:]]})"]
@@ -209,7 +237,7 @@ def report(T, live, miss, hist):
         L += ["", "AUJOURD'HUI"]
         for x in live.itertuples():
             if x.état.startswith("RSI"):
-                L.append(f"• {x.crypto} : RSI 1 h < 30 depuis le {x.signal.tz_convert(TZ):%d/%m %H:%M} (min {x.rsi1h_min:.0f}) · "
+                L.append(f"• {x.crypto} : RSI 1 h < 30 depuis le {x.signal.tz_convert(TZ):%d/%m %H:%M} (min {x.rsi1h_min:.0f}{_vx(x.vol)}) · "
                          f"surveiller une divergence 15 min jusqu'au {x.fin.tz_convert(TZ):%d/%m %H:%M}")
             elif x.état.startswith("divergence"):
                 L.append(f"• {x.crypto} : ➜ divergence confirmée (creux {x.prix2:.6g}, RSI 15 min {x.rsi1:.0f} → {x.rsi2:.0f}) : acheter vers {x.prix:.6g}, "
