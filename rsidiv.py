@@ -432,6 +432,23 @@ def report(V, live, miss, hist):
     for s, X in sorted(T.groupby("crypto"), key=lambda x: -x[1][col].mean()):
         g = _agg(X, col)
         L.append(f"• {s} : {g['n']} trades · {g['win']:.0f} % gagnants · {g['m']:+.2f} % par trade · historique {hist.get(s, 0)} j")
+    L.append("   ⚠️ Classement sur toute la période : garder seulement les cryptos du haut de cette liste, c'est choisir avec la réponse "
+             "(B compris). Pour un vrai test, voir ci-dessous : choix sur A seulement, vérification sur B.")
+    # choix des cryptos sur A seulement, vérification sur B (test honnête d'une sélection de cryptos)
+    TA, TB = T[T["période"] == "A"], T[T["période"] == "B"]
+    ga = TA.groupby("crypto")[col].agg(["mean", "count"])
+    keep = ga[(ga["mean"] > 0) & (ga["count"] >= 10)].index.tolist()
+    L += ["", f"CHOISIR LES CRYPTOS SUR A, VÉRIFIER SUR B (objectif +{best * 100:.0f} %, cryptos gagnantes sur A avec au moins 10 trades)"]
+    if keep and len(keep) < T.crypto.nunique():
+        k_ = f"e{_k(best)}"
+        for lab, X in (("retenues sur A : " + ", ".join(keep), TB[TB.crypto.isin(keep)]), ("les autres", TB[~TB.crypto.isin(keep)])):
+            g, ge = _agg(X, col), _agg(X, k_)
+            L.append(f"• {lab} → B : " + (f"{g['m']:+.2f} ± {g['marge']:.2f} % par trade ({g['n']} trades, {g['win']:.0f} % gagnants), "
+                                          f"soit {ge['m']:+.2f} € pour 10 € risqués" if g["n"] else "pas de trade"))
+    elif keep:
+        L.append("• toutes les cryptos sont gagnantes sur A : rien à comparer.")
+    else:
+        L.append("• aucune crypto gagnante sur A.")
     # exemple réel : le dernier trade
     r = T[T[col].notna()].sort_values("t").iloc[-1]
     L += ["", "EXEMPLE RÉEL (dernier trade du test)",
