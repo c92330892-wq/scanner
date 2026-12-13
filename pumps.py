@@ -90,9 +90,9 @@ def sim(df, k):
     return res, up
 
 
-def features(df, k, btc24):
-    """Prémices avant le départ visible du pump (bougie k = première clôture à +10 % du plus bas ; « avant » = les bougies
-    d'avant k, le volume de départ = bougies k−1 à k+1) : comparées aux 30 jours d'avant."""
+def features(df, k, kd, btc24):
+    """Prémices d'un pump : « avant » = les bougies AVANT le plus bas k (rien du pump lui-même) ; le volume de départ =
+    bougies kd−1 à kd+1 (kd = première clôture à +10 % du plus bas). Comparé aux 30 jours d'avant."""
     h, l, c, v = (df[x].to_numpy(float) for x in ("high", "low", "close", "vol_usd"))
     b = df["buy_usd"].to_numpy(float) if "buy_usd" in df else np.full(len(c), np.nan)
     a = max(0, k - 720)
@@ -103,13 +103,13 @@ def features(df, k, btc24):
     with np.errstate(divide="ignore", invalid="ignore"):
         f = {"compression": r72 / typ if typ else np.nan, "range72": r72,
              "vol_avant": np.nanmean(v[max(0, k - 6):k]) / mv if mv else np.nan,
-             "vol_depart": np.nanmax(v[max(0, k - 1):k + 2]) / mv if mv else np.nan,
+             "vol_depart": np.nanmax(v[max(0, kd - 1):kd + 2]) / mv if mv else np.nan,
              "achats_avant": np.nansum(b[max(0, k - 6):k]) / np.nansum(v[max(0, k - 6):k]) * 100 if np.isfinite(b[max(0, k - 6):k]).any() else np.nan,
              "rsi": float(rsi(pd.Series(c[max(0, k - 200):k])).iloc[-1]) if k > 20 else np.nan,
-             "vs_haut30": (c[k - 1] / h[a:k].max() - 1) * 100,
-             "tendance30": (c[k - 1] / c[a] - 1) * 100,
-             "btc24": btc24.asof(df.index[k]) if btc24 is not None and len(btc24) else np.nan,
-             "heure": df.index[k].tz_convert(TZ).hour}
+             "vs_haut30": (c[k - 1] / h[a:k].max() - 1) * 100 if k > a else np.nan,
+             "tendance30": (c[k - 1] / c[a] - 1) * 100 if k > a else np.nan,
+             "btc24": btc24.asof(df.index[kd]) if btc24 is not None and len(btc24) else np.nan,
+             "heure": df.index[kd].tz_convert(TZ).hour}
     return f
 
 
@@ -132,7 +132,7 @@ def scan(n=300, days=365, thr=100.0, progress=None):
                 pump = next((e for e in ev if e["k"] - 6 <= q <= e["kj"]), None)
                 sig.append(dict(crypto=r.crypto, trig=tname, t=df.index[q], up24=up, pump=pump is not None, **res))
         for e in ev:
-            x = dict(crypto=r.crypto, rang=int(r.rang) if pd.notna(r.rang) else None, **e, **features(df, e["kd"], btc24), avant_depart=e["kd"] - e["k"])
+            x = dict(crypto=r.crypto, rang=int(r.rang) if pd.notna(r.rang) else None, **e, **features(df, e["k"], e["kd"], btc24), avant_depart=e["kd"] - e["k"])
             for tname, pos in S.items():         # premier déclencheur entre 6 h avant le départ et le sommet
                 q = next((q for q in pos if e["k"] - 6 <= q <= e["kj"]), None)
                 if q is None: x[tname] = None; continue
@@ -162,7 +162,7 @@ def study_text(E, SIG, top=20):
     B = best(E).head(top)
     f = lambda v, d=0: "–" if v is None or pd.isna(v) else f"{v:+.{d}f}"
     g = lambda v, d=1: "–" if v is None or pd.isna(v) else f"{v:.{d}f}"
-    L = ["🔬 PRÉMICES ET ENTRÉE EN COURS DE MONTÉE (bougies 1 h ; × = comparé à la médiane des 30 jours d'avant)",
+    L = ["🔬 PRÉMICES ET ENTRÉE EN COURS DE MONTÉE (bougies 1 h ; « avant » = avant le plus bas ; × = comparé à la médiane des 30 jours d'avant)",
          "Déclencheurs : " + " · ".join(f"{k} = {v}" for k, v in TRIG.items()),
          "Sorties : " + " · ".join(f"{k} = {v}" for k, v in EXITS.items()) + f" · frais {FEES} % inclus · résultats en € pour 10 € risqués", ""]
     for i, r in enumerate(B.itertuples(), 1):

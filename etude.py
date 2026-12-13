@@ -85,17 +85,23 @@ def trade(df, k, atr):
 
 
 def funding(sym, start_ms):
-    """Historique du funding Binance (perp USDT), en %, ou None si pas de futures."""
-    rows, t = [], start_ms
-    for _ in range(4):
-        j, _st = data.get_json("https://fapi.binance.com/fapi/v1/fundingRate", dict(symbol=sym + "USDT", startTime=t, limit=1000), timeout=20)
-        if not isinstance(j, list) or not j: break
-        rows += j
-        if len(j) < 1000: break
-        t = int(j[-1]["fundingTime"]) + 1
-    if not rows: return None
-    s = pd.Series([float(x["fundingRate"]) * 100 for x in rows], index=pd.to_datetime([int(x["fundingTime"]) for x in rows], unit="ms", utc=True))
-    return s[~s.index.duplicated()].sort_index()
+    """Historique du funding Binance (perp USDT, ou 1000XXX pour les tokens à petit prix), en %.
+    Renvoie (série ou None, état) : « avec futures », « sans futures » (Binance répond que le contrat n'existe pas)
+    ou « inconnu » (Binance injoignable, ex. bloqué depuis le serveur)."""
+    for pair in (sym + "USDT", "1000" + sym + "USDT"):
+        rows, t, st = [], start_ms, ""
+        for _ in range(6):
+            j, st = data.get_json("https://fapi.binance.com/fapi/v1/fundingRate", dict(symbol=pair, startTime=t, limit=1000), timeout=20)
+            if not isinstance(j, list) or not j: break
+            rows += j
+            if len(j) < 1000: break
+            t = int(j[-1]["fundingTime"]) + 1
+        if rows:
+            s = pd.Series([float(x["fundingRate"]) * 100 for x in rows],
+                          index=pd.to_datetime([int(x["fundingTime"]) for x in rows], unit="ms", utc=True))
+            return s[~s.index.duplicated()].sort_index(), "avec futures"
+        if st != "HTTP 400": return None, "inconnu"          # erreur réseau / blocage : on ne sait pas
+    return None, "sans futures"
 
 
 def run(n=300, days=365, progress=None, with_funding=True):
@@ -113,7 +119,7 @@ def run(n=300, days=365, progress=None, with_funding=True):
         pos = base(df, F)
         if not pos: continue
         listed = df.index[0] if df.index[0] > t_start + pd.Timedelta(days=2) else None
-        fu = funding(r.crypto, int(df.index[0].timestamp() * 1000)) if with_funding else None
+        fu, fst = funding(r.crypto, int(df.index[0].timestamp() * 1000)) if with_funding else (None, "inconnu")
         for k in pos:
             x = F.iloc[k].to_dict()
             res, risk, up = trade(df, k, x["atr"])
@@ -121,7 +127,7 @@ def run(n=300, days=365, progress=None, with_funding=True):
             x.update(crypto=r.crypto, t=t, res=res, risk=risk, up24=up,
                      age=(t - listed).total_seconds() / 86400 if listed is not None else 400.0,
                      fund=(fu.asof(t) if fu is not None and t >= fu.index[0] else np.nan),
-                     futures="avec futures" if fu is not None else "sans futures", heure=t.tz_convert(TZ).hour)
+                     futures=fst, heure=t.tz_convert(TZ).hour)
             rows.append(x)
     S = pd.DataFrame(rows)
     if len(S):
@@ -234,7 +240,8 @@ def text(S, base_, R, K, nread):
         L.append(f"Meilleure combinaison sur A, jugée sur B : {f(best['€ B'])} € par trade · pire série {best.série_B:.0f} pertes "
                  f"d'affilée · pire baisse cumulée {best.baisse_B:.0f} €.")
     FA = table(S, "famille")
-    L += ["", "PAR FAMILLE"] + [f"• {i} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} € ({r['n B']:.0f})" for i, r in FA.iterrows()]
+    L += ["", "PAR FAMILLE"] + [f"• {i} : A {f(r['€ A'])} € ({r['n A'] if r['n A'] == r['n A'] else 0:.0f}) · B {f(r['€ B'])} € ({r['n B'] if r['n B'] == r['n B'] else 0:.0f})"
+                                for i, r in FA.iterrows()]
     B = S[S["période"] == "B"].sort_values("t")
     w, dd = streak(B.res)
     L.append(f"\nSur B, en prenant TOUS les signaux : pire série de {w} pertes d'affilée, pire baisse cumulée {dd:.0f} € "
