@@ -577,10 +577,10 @@ with tab5:
             et_m = st.radio("Entrée", list(etude.ENTRIES), format_func=lambda c: etude.ENTRIES[c], key="et_m")
             b_, R_, K_ = ET["st"][et_m]
             if len(R_):
-                st.markdown("**Meilleur groupe de chaque critère** (✅ = tient sur les deux périodes)")
-                st.dataframe(pd.DataFrame({"": R_.tient.map({True: "✅", False: ""}),
+                st.markdown("**Meilleur groupe de chaque critère** (✅ = positif sur les deux périodes · ⭐ = positif même au bas de la marge d'erreur)")
+                st.dataframe(pd.DataFrame({"": np.where(R_.solide, "⭐", np.where(R_.tient, "✅", "")),
                                            "critère": R_.critère.map(lambda f: etude.FEAT.get(f, (f,))[0]), "groupe": R_.groupe,
-                                           "€ A": R_["€ A"], "signaux A": R_["n A"], "€ B": R_["€ B"], "signaux B": R_["n B"],
+                                           "€ A": R_["€ A"], "signaux A": R_["n A"], "€ B": R_["€ B"], "± B": R_["marge B"], "signaux B": R_["n B"],
                                            "gagnants B": R_["gagnants % B"]}),
                              hide_index=True, width="stretch", column_config={
                                  "€ A": st.column_config.NumberColumn(format="%+.2f €"), "€ B": st.column_config.NumberColumn(format="%+.2f €"),

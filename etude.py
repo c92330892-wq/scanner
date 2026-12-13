@@ -176,7 +176,9 @@ def run(n=300, days=365, progress=None, with_funding=True):
 def _agg(G):
     w = G.w.sum()
     return pd.Series({"n": len(G), "poids": w, "€": np.average(G.res, weights=G.w) if w else np.nan,
-                      "gagnants %": np.average(G.res > 0, weights=G.w) * 100 if w else np.nan})
+                      "gagnants %": np.average(G.res > 0, weights=G.w) * 100 if w else np.nan,
+                      # marge d'erreur à 95 % de la moyenne (n effectif = poids : les signaux d'une même heure comptent pour 1)
+                      "marge": 1.96 * G.res.std() / np.sqrt(w) if w > 1 else np.nan})
 
 
 def table(S, key):
@@ -227,7 +229,9 @@ def study(S, col="res"):
         conds.append((f, g == bst if f in ("famille", "futures") else g.astype(str) == str(bst), _lab(bst)))
     R = pd.DataFrame(out)
     if len(R):
-        R["tient"] = (R["€ A"] > base_["€ A"].iloc[0] + 0.3) & (R["€ B"] > base_["€ B"].iloc[0] + 0.3) & (R["€ B"] > 0)
+        R["tient"] = ((R["€ A"] > base_["€ A"].iloc[0] + 0.3) & (R["€ B"] > base_["€ B"].iloc[0] + 0.3)
+                      & (R["€ A"] > 0) & (R["€ B"] > 0))
+        R["solide"] = R.tient & (R["€ B"] - R["marge B"] > 0)          # positif même au bas de la marge d'erreur
         R = R.sort_values("€ A", ascending=False).reset_index(drop=True)
     # combinaisons : les 6 meilleurs critères sur A, par 2 et par 3, choisies sur A, vérifiées sur B
     top = [c for c in conds if len(R) and c[0] != "famille" and c[0] in set(R[R.critère != "famille"].critère.head(6))]   # famille = écart au plus haut 90 j regroupé : doublon
@@ -271,22 +275,23 @@ def report(S, ST, nread):
         filled = S[col].notna().mean() * 100
         wt = S["w" + col[1:]].median() if col != "res" else np.nan
         L.append(f"• {lab} : rempli {filled:.0f} %" + (f" (attente médiane {wt:.0f} h)" if wt == wt else "") + " · "
-                 + (f"A {f(b_['€ A'].iloc[0])} € ({b_['gagnants % A'].iloc[0]:.0f} % gagnants) · B {f(b_['€ B'].iloc[0])} € "
+                 + (f"A {f(b_['€ A'].iloc[0])} € ({b_['gagnants % A'].iloc[0]:.0f} % gagnants) · B {f(b_['€ B'].iloc[0])} ± {b_['marge B'].iloc[0]:.1f} € "
                     f"({b_['gagnants % B'].iloc[0]:.0f} % gagnants)" if len(b_) else "aucun trade"))
     for col in ("r50", "r100"):
         b_, R, K = ST[col]
         if not len(b_): continue
         Sx = S[S[col].notna()].assign(res=lambda d: d[col])
         L += ["", f"━━ ENTRÉE {ENTRIES[col].upper()} ━━",
-              "Meilleur groupe de chaque critère (choisi sur A) → B · ✅ = tient sur A et B (+0,3 € de mieux que toutes les entrées, et B positif)"]
+              "Meilleur groupe de chaque critère (choisi sur A) → B · ✅ = positif sur A ET B et +0,3 € de mieux que toutes les entrées · "
+              "⭐ = en plus, positif même au bas de la marge d'erreur (± = marge à 95 %)"]
         for _, r in R.iterrows():
             lab, u = FEAT.get(r.critère, (r.critère, ""))
-            L.append(f"{'✅' if r.tient else '  '} {lab} {r.groupe}{(' ' + u) if u else ''} : A {f(r['€ A'])} € ({r['n A']:.0f}) · "
-                     f"B {f(r['€ B'])} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants)")
+            L.append(f"{'⭐' if r.solide else '✅' if r.tient else '  '} {lab} {r.groupe}{(' ' + u) if u else ''} : A {f(r['€ A'])} € ({r['n A']:.0f}) · "
+                     f"B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants)")
         if len(K):
             L.append("Combinaisons (choisies sur A, vérifiées sur B) :")
             for _, r in K.head(5).iterrows():
-                L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants) "
+                L.append(f"• {r.règle} : A {f(r['€ A'])} € ({r['n A']:.0f}) · B {f(r['€ B'])} ± {r['marge B']:.1f} € ({r['n B']:.0f}, {r['gagnants % B']:.0f} % gagnants) "
                          f"· pire série {r.série_B:.0f} pertes")
         FA = table(Sx.assign(w=1 / Sx.groupby("t").t.transform("size")), "famille")
         L += ["Par famille :"] + [f"• {i} : A {f(r['€ A'])} € ({n0(r['n A']):.0f}) · B {f(r['€ B'])} € ({n0(r['n B']):.0f})" for i, r in FA.iterrows()]
