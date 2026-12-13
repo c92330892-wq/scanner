@@ -221,7 +221,8 @@ def report(T, live, miss, hist):
         A, B = _agg(X[X["période"] == "A"], col), _agg(X[X["période"] == "B"], col)
         fl = "✅ " if A["n"] >= MIN_N and B["n"] >= MIN_N and A["m"] > 0 and B["m"] > 0 else "• "
         L.append(_grp(fl, z, X, col))
-    if T.vol.isna().any(): L.append(f"   ({T.vol.isna().sum()} trades sans volume de référence : début d'historique)")
+    nv = int(T.vol.isna().sum())
+    if nv: L.append(f"   ({nv} trade{'s' if nv > 1 else ''} sans volume de référence : début d'historique)")
     L += ["", f"PAR CRYPTO (objectif +{best * 100:.0f} %, toute la période)"]
     for s, X in sorted(T.groupby("crypto"), key=lambda x: -x[1][col].mean()):
         g = _agg(X, col)
