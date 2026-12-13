@@ -20,7 +20,7 @@ from setups import rsi
 TZ = "Europe/Paris"
 TFS = {   # unité : (bougies par heure, jours étudiés, hausse min de la bougie %, volume min ×, durée max du trade en h)
     "1h": (1, 365, 3.0, 3.0, 72), "15m": (4, 180, 2.0, 4.0, 24), "5m": (12, 90, 1.5, 5.0, 24)}
-VERSION = 3          # à augmenter quand le calcul de l'étude change (l'app signale alors un résultat ancien)
+VERSION = 4          # à augmenter quand le calcul de l'étude change (l'app signale alors un résultat ancien)
 COST = 0.1            # % par ordre (frais + slippage)
 MIN_N = 60            # signaux minimum (pondérés) par groupe et par période
 FEAT = {   # nom : (libellé, unité)
@@ -290,10 +290,15 @@ def bins(S, f, q=5):
     return pd.cut(S[f], edges)
 
 
-def _lab(iv):
-    """Intervalle lisible : « ≤ 5.6 », « > 2.4 », « 4.5 à 5.8 »."""
+def _lab(iv, entier=False):
+    """Intervalle lisible : « ≤ 5.6 », « > 2.4 », « 4.5 à 5.8 ». Groupes ]a, b] : pour une valeur entière (heure, nombre de
+    cryptos), ]10, 14] = 11 à 14 et ]2, 3] = 3."""
     if not isinstance(iv, pd.Interval): return str(iv)
     g = lambda v: f"{v:.3g}"
+    if entier and iv.left != -np.inf and float(iv.left).is_integer():
+        lo = int(iv.left) + 1
+        if iv.right == np.inf: return f"≥ {lo}"
+        if float(iv.right).is_integer(): return str(lo) if lo == int(iv.right) else f"{lo} à {int(iv.right)}"
     if iv.left == -np.inf: return f"≤ {g(iv.right)}"
     if iv.right == np.inf: return f"> {g(iv.left)}"
     return f"{g(iv.left)} à {g(iv.right)}"
@@ -318,8 +323,10 @@ def study(S, col="res", feats=None):
         T = T[(T["poids A"] >= MIN_N) & (T["poids B"] >= MIN_N)]
         if not len(T): continue
         bst = T["€ A"].idxmax()
-        out.append(dict(critère=f, groupe=_lab(bst), **T.loc[bst].to_dict()))
-        conds.append((f, g == bst if f in ("famille", "futures") else g.astype(str) == str(bst), _lab(bst)))
+        x_ = S[f].dropna()
+        ent = f not in ("famille", "futures") and len(x_) and bool(np.all(np.mod(x_.astype(float), 1) == 0))
+        out.append(dict(critère=f, groupe=_lab(bst, ent), **T.loc[bst].to_dict()))
+        conds.append((f, g == bst if f in ("famille", "futures") else g.astype(str) == str(bst), _lab(bst, ent)))
     R = pd.DataFrame(out)
     if len(R):
         R["tient"] = ((R["€ A"] > base_["€ A"].iloc[0] + 0.3) & (R["€ B"] > base_["€ B"].iloc[0] + 0.3)
