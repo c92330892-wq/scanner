@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 4
+VERSION = 5
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -167,6 +167,8 @@ def _coin(sym, days):
                     k = _k(t)
                     r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = (x[0], x[1], (x[2] - f + 1) / 4) if x else (np.nan, "en cours", np.nan)
                     r[f"e{k}"] = r[f"r{k}"] / risk * 10            # € pour 10 € risqués
+                    if x:                                          # plus haut atteint entre l'achat et la sortie (inclus)
+                        r[f"x{k}"] = (h[f:x[2] + 1].max() / E - 1) * 100
                 rows.append(r)
                 if any(x is None for x in X.values()):
                     live.append(dict(info, état="en cours", t=idx[f], E=E, S=S)); busy_until = n
@@ -222,6 +224,10 @@ def _grp(fl, z, X, col):
         mg = f" ± {G['marge']:.2f}" if np.isfinite(G["marge"]) else ""
         return f"{G['m']:+.2f}{mg} % ({G['n']} trades, {G['win']:.0f} % gagnants)"
     return f"{fl}{z} : A {f(_agg(X[X['période'] == 'A'], col))} · B {f(_agg(X[X['période'] == 'B'], col))}"
+
+
+def _px(p):
+    return f"{p:.6g}"
 
 
 def _vx(v):
@@ -321,6 +327,20 @@ def report(V, live, miss, hist):
           f"à {r.prix1:.6g} (RSI 15 min {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} à {r.prix2:.6g} (RSI 15 min {r.rsi2:.0f}) · "
           f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {r.E:.6g} · stop {r.E * (1 - STOP):.6g} · résultat +{best * 100:.0f} % visé : "
           f"{r[col]:+.2f} % ({r['m' + col[1:]]})"]
+    # 10 trades perdants tirés au hasard (tirage fixe : la liste ne change pas d'un affichage à l'autre)
+    P = T[T["m2"] == "stop"]
+    if len(P):
+        P = P.sample(min(10, len(P)), random_state=1).sort_values("t")
+        L += ["", f"10 TRADES PERDANTS AU HASARD (version de base : stop −5 %, objectif +2 %) · {len(T[T['m2'] == 'stop'])} perdants sur {T['m2'].isin(['stop', 'objectif']).sum()} trades terminés",
+              "À vérifier sur TradingView (graphique Binance, Gate pour AERO), heure de Paris, heure = ouverture de la bougie. "
+              "Le creux 1 peut être un peu avant le signal (il doit seulement précéder le creux 2 de 1 h à 12 h). "
+              "Le RSI de TradingView peut différer de 1 ou 2 points selon l'historique chargé."]
+        for i, r in enumerate(P.itertuples(), 1):
+            ts = r.t + pd.Timedelta(minutes=15 * (4 * r.d2 - 1))         # bougie où le stop est touché
+            L.append(f"{i}. {r.crypto} · RSI 1 h < 30 sur la bougie 1 h de {(r.signal - pd.Timedelta(hours=1)).tz_convert(TZ):%d/%m/%y %H:%M} (min {r.rsi1h_min:.0f}) · "
+                     f"creux 1 {r.creux1.tz_convert(TZ):%d/%m %H:%M} à {_px(r.prix1)} (RSI {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} à {_px(r.prix2)} (RSI {r.rsi2:.0f}) · "
+                     f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {_px(r.E)} · objectif {_px(r.E * 1.02)} · stop {_px(r.S)} touché le {ts.tz_convert(TZ):%d/%m %H:%M} "
+                     f"({r.d2:.0f} h après) · plus haut atteint avant : +{r.x2:.2f} % · résultat {r.r2:+.2f} %")
     lv = live[live["var"] == bv] if bv and len(live) else live.iloc[0:0]
     if len(lv):
         L += ["", f"AUJOURD'HUI (variante {VARS[bv]}, objectif +{_p(bvt)} %)"]
