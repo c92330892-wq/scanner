@@ -155,6 +155,12 @@ def _e(pct):
     return pct / (STOP * 100) * 10
 
 
+def be(t):
+    """% de gagnants nécessaire pour ne rien perdre : gain net à l'objectif contre perte nette au stop."""
+    g, p = _net(1 + t, 1), -_net(1 - STOP, 1)
+    return p / (g + p) * 100
+
+
 def report(T, live, miss, hist):
     if not len(T): return "Aucun trade : pas de données ou pas de signal."
     a, b = T.t.min().tz_convert(TZ), T.t.max().tz_convert(TZ)
@@ -163,7 +169,8 @@ def report(T, live, miss, hist):
          "confirmée par 3 bougies sans nouveau plus bas → achat à l'ouverture suivante. Stop −5 %, objectif +2 à +5 % (ordre limite), "
          "pas de limite de temps (en position tant que ni l'un ni l'autre n'est touché). 0,1 % par ordre. "
          "A = 1re moitié (choix), B = 2de moitié (vérification).",
-         "Seuil de rentabilité (frais compris) : il faut ≈ 72 % de gagnants avec +2 %, ≈ 63 % avec +3 %, ≈ 56 % avec +4 %, ≈ 51 % avec +5 %.", ""]
+         "Seuil de rentabilité (frais compris, sortie au prix exact du stop) : il faut " + ", ".join(
+             f"≈ {be(t):.0f} % de gagnants avec +{t * 100:.0f} %" for t in TARGETS) + ".", ""]
     L.append("RÉSULTAT PAR OBJECTIF (moyenne par trade, nette de frais)")
     best, bm = None, -1e9
     for t in TARGETS:
