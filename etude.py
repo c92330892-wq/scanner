@@ -154,6 +154,13 @@ def _one(r, tf, days, btc, t_start, with_funding):
     if df is None: return None
     if pd.notna(r.prix) and r.prix > 0 and abs(p / r.prix - 1) > 0.1: return None     # autre token, même ticker
     F = features(df, btc, bh)
+    if bh > 1:
+        # plus haut 90 j, range habituel, tendance 30 j : sur les bougies 1 h (100 jours de plus), sinon ces critères seraient
+        # faux au début de la période (3 mois de 5 min ne contiennent pas 90 jours d'avant). Heure CLÔTURÉE seulement.
+        d1, _p1 = data.candles(r.crypto, "1h", (days + 100) * 24)
+        if d1 is not None and len(d1) > 400:
+            F1 = features(d1, btc, 1)[["vs90", "comp", "tend30"]].shift(1)
+            F[["vs90", "comp", "tend30"]] = F1.reindex(F.index, method="ffill").to_numpy()
     pos = base(df, F, tf)
     if not pos: return []
     listed = df.index[0] if df.index[0] > t_start + pd.Timedelta(days=2) else None
@@ -316,7 +323,8 @@ def report(S, ST, nread):
         hj = S.groupby("crypto").hist_j.first()
         short = int((hj < 0.9 * days).sum())
         nA, nB = int((S["période"] == "A").sum()), int((S["période"] == "B").sum())
-        L.insert(-2, f"Données : {short}/{len(hj)} cryptos ont moins de {0.9 * days:.0f} jours d'historique (listing récent ou historique coupé) · "
+        L.insert(-2, f"Données : parmi les {len(hj)} cryptos qui ont des signaux, {short} ont moins de {0.9 * days:.0f} jours d'historique "
+                     f"(listing récent, ou historique limité par la plateforme) · "
                      f"signaux A {nA} / B {nB}" + (" ⚠️ B a nettement plus de signaux : marché plus agité, ou historique incomplet au début"
                                                      if nB > 1.5 * nA else ""))
     for col, lab in ENTRIES.items():
