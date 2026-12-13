@@ -406,5 +406,5 @@ def report(S, T, pend, nread, risk=0.02):
         for p in Pd.itertuples():
             if p.type == "pdl": L.append(f"• {p.crypto} : acheter au marché (vers {_px(p.prix)}) · stop {_px(p.stop)}")
             else: L.append(f"• {p.crypto} : ordre limite {_px(p.limite)} jusqu'au {p.expire.tz_convert(TZ):%d/%m %H h} · stop {_px(p.stop)}")
-        L.append(f"  sortie : {EXITS[bst.sortie]}")
+        L.append(f"  sortie : {EXITS[bst.sortie]}" if len(Pd) else "  aucun ordre à poser aujourd'hui")
     return "\n".join(L)
