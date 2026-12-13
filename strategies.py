@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import data
 
-VERSION = 2
+VERSION = 3
 COST = 0.001          # 0,1 % par ordre
 DAYS = 2400           # ~6,5 ans de bougies journalières (200 j de chauffe pour la moyenne 200 j de BTC)
 TOP_LIQ = 100         # univers à chaque date : les 100 plus gros volumes moyens 30 j
@@ -77,7 +77,10 @@ def indicators_alt(P, I):
     C, V = P["close"], P["vol_usd"]
     liq = V.rolling(30, min_periods=20).mean()
     rk = liq.rank(axis=1, ascending=False)
-    elig = (rk <= ALT_TOP) & (C.notna().cumsum() >= ALT_HIST) & C.notna()
+    # âge de cotation : une crypto présente dès le 1er jour des données était cotée AVANT (âge réel inconnu mais ≥ 0) :
+    # on ne la bloque pas pendant la 1re année des données (sinon toute la saison des altcoins 2021 serait exclue)
+    age = C.notna().cumsum() + np.where(C.iloc[0].notna(), ALT_HIST, 0)
+    elig = (rk <= ALT_TOP) & (age >= ALT_HIST) & C.notna()
     if "ETH" in C:
         eb = C["ETH"] / C["BTC"]
         alt = (eb > eb.rolling(ALT_SMA, min_periods=ALT_SMA).mean()).to_numpy()
