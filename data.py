@@ -233,9 +233,9 @@ def candles_gate(sym, tf, n=1000):
     return df[~df.index.duplicated()].tail(n)
 
 
-def candles(sym, tf, n=1000, source="binance"):
-    """Renvoie (bougies clôturées, dernier prix) ou (None, None)."""
-    order = ((candles_binance, candles_okx) if source != "okx" else (candles_okx, candles_binance)) + (candles_gate,)
+def candles(sym, tf, n=1000, source="binance", fetchers=None):
+    """Renvoie (bougies clôturées, dernier prix) ou (None, None). fetchers : ordre des sources imposé (sinon Binance, OKX, Gate)."""
+    order = fetchers or ((candles_binance, candles_okx) if source != "okx" else (candles_okx, candles_binance)) + (candles_gate,)
     for f in order:
         df = f(sym, tf, n)
         if df is not None and len(df) > 30:

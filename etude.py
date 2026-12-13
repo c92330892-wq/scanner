@@ -26,7 +26,7 @@ FEAT = {   # nom : (libellé, unité)
     "rs7": ("force contre BTC sur 7 j", "pts"), "vs90": ("écart au plus haut 90 j", "%"), "comp": ("range 14 j / range habituel", "×"),
     "tend30": ("tendance 30 j", "%"), "atr": ("volatilité d'une bougie (ATR)", "%"), "rsi": ("RSI de l'unité", ""), "achats": ("achats au marché (Binance)", "%"),
     "liq": ("volume moyen par jour (30 j)", "M$"), "age": ("âge de cotation", "j"), "btc24": ("BTC 24 h", "%"), "btc4": ("BTC 4 h", "%"),
-    "fund": ("funding (dernier connu)", "%"), "simul": ("cryptos allumées la même heure", ""), "heure": ("heure de Paris", "h")}
+    "fund": ("funding (dernier connu)", "%"), "simul": ("cryptos allumées dans l'heure d'avant (signal compris)", ""), "heure": ("heure de Paris", "h")}
 
 
 def features(df, btc, bh=1):
@@ -148,7 +148,9 @@ def funding(sym, start_ms):
 def _one(r, tf, days, btc, t_start, with_funding):
     """Une crypto : bougies, signaux, critères et trades. Renvoie la liste des signaux, ou None si pas de données."""
     bh = TFS[tf][0]
-    df, p = data.candles(r.crypto, tf, (days * 24 + 24) * bh)
+    # en 15 / 5 min, OKX ne donne que 100 bougies par requête (des centaines de requêtes) : Gate passe avant lui
+    fx = None if bh == 1 else (data.candles_binance, data.candles_gate, data.candles_okx)
+    df, p = data.candles(r.crypto, tf, (days * 24 + 24) * bh, fetchers=fx)
     if df is None: return None
     if pd.notna(r.prix) and r.prix > 0 and abs(p / r.prix - 1) > 0.1: return None     # autre token, même ticker
     F = features(df, btc, bh)
@@ -193,9 +195,12 @@ def run(n=300, days=None, progress=None, with_funding=True, tf="1h", workers=8):
             if progress: progress(done, len(futs))
     S = pd.DataFrame(rows)
     if len(S):
+        # cryptos allumées dans l'heure qui PRÉCÈDE le signal (lui compris) : connu au moment d'entrer, pas de regard vers le futur
+        tv = np.sort(S.t.to_numpy())
+        S["simul"] = (np.searchsorted(tv, S.t.to_numpy(), side="right")
+                      - np.searchsorted(tv, (S.t - pd.Timedelta(minutes=59)).to_numpy(), side="left"))
         hr = S.t.dt.floor("h")
-        S["simul"] = hr.map(hr.value_counts())            # signaux dans la même heure
-        S["w"] = 1 / S["simul"]                            # une heure de marché = 1, quel que soit le nombre de cryptos
+        S["w"] = 1 / hr.map(hr.value_counts())             # une heure de marché = 1, quel que soit le nombre de cryptos
         mid = S.t.min() + (S.t.max() - S.t.min()) / 2
         S["période"] = np.where(S.t < mid, "A", "B")
         S["famille"] = np.select([S.vs90 >= -15, S.vs90 <= -50], ["cassure (≤ 15 % du plus haut 90 j)", "rebond (≥ 50 % sous le plus haut)"],
