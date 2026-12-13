@@ -109,7 +109,8 @@ def _trade(o, h, l, f, E, S=None, S1=None):
 def _coin(sym, days):
     fx = (data.candles_binance, data.candles_gate, data.candles_okx)
     df, _ = data.candles(sym, "15m", (days + 5) * 96, fetchers=fx)
-    if df is None or len(df) < 96 * 10: return None
+    if df is None: raise ValueError("aucune bougie 15 min reçue (Binance, Gate et OKX injoignables ou limite de requêtes)")
+    if len(df) < 96 * 10: raise ValueError(f"seulement {len(df) / 96:.0f} jours de bougies 15 min")
     df = df[~df.index.duplicated()]
     idx = df.index
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
@@ -261,9 +262,11 @@ def run(syms, days=DAYS, progress=None, workers=6):
         for s, fu in futs:
             try:
                 out = fu.result()
-            except Exception:
+            except Exception as e:                            # raison affichée dans le rapport
                 out = None
-            if out is None: miss.append(s)
+                miss.append(f"{s} ({str(e)[:100] or type(e).__name__})")
+            if out is None:
+                pass
             else:
                 if len(out[0]): parts.append(out[0])
                 live += out[1]; hist[s] = out[2]; dfs[s] = out[3]
@@ -432,8 +435,8 @@ def report(V, live, miss, hist):
     # exemple réel : le dernier trade
     r = T[T[col].notna()].sort_values("t").iloc[-1]
     L += ["", "EXEMPLE RÉEL (dernier trade du test)",
-          f"{r.crypto} · signal RSI 1 h < 30 le {r.signal.tz_convert(TZ):%d/%m %H:%M} (minimum {r.rsi1h_min:.0f}{_vx(r.vol)}) · creux 1 {r.creux1.tz_convert(TZ):%d/%m %H:%M} "
-          f"à {r.prix1:.6g} (RSI 15 min {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} à {r.prix2:.6g} (RSI 15 min {r.rsi2:.0f}) · "
+          f"{r.crypto} · RSI 1 h {r.rsi1h_sig:.1f} (< 30) à la clôture de la bougie 1 h de {(r.signal - pd.Timedelta(hours=1)).tz_convert(TZ):%d/%m %H:%M}{_vx(r.vol)} · "
+          f"creux 1 {r.creux1.tz_convert(TZ):%d/%m %H:%M} clôture {r.prix1:.6g} (RSI 15 min {r.rsi1:.0f}) · creux 2 {r.creux2.tz_convert(TZ):%d/%m %H:%M} clôture {r.prix2:.6g} (RSI 15 min {r.rsi2:.0f}) · "
           f"achat {r.t.tz_convert(TZ):%d/%m %H:%M} à {r.E:.6g} · stop {r.E * (1 - STOP):.6g} · résultat +{best * 100:.0f} % visé : "
           f"{r[col]:+.2f} % ({r['m' + col[1:]]})"]
     # 10 trades perdants tirés au hasard (tirage fixe : la liste ne change pas d'un affichage à l'autre)
@@ -465,5 +468,5 @@ def report(V, live, miss, hist):
             else:
                 L.append(f"• {x.crypto} : position du test en cours depuis le {x.t.tz_convert(TZ):%d/%m %H:%M} à {x.E:.6g} · "
                          f"stop {x.S:.6g} · objectif +{_p(bvt)} % = {x.E * (1 + bvt):.6g}{_tr(x.E, bv)}")
-    if miss: L += ["", "Sans données : " + ", ".join(miss)]
+    if miss: L += ["", "Sans données (crypto exclue du test) : " + " · ".join(miss)]
     return "\n".join(L)
