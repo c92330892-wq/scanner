@@ -12,6 +12,7 @@ des 7 jours avant le signal (connu avant l'achat).
 Variantes (les mêmes règles, simulées séparément) :
 - « tend » : on n'achète que si la dernière clôture journalière connue est au-dessus de sa moyenne 200 jours ;
 - « creux » : stop 0,3 % sous le 2e creux au lieu de −5 %, mais toujours entre −1 % et −5 % du prix d'achat.
+- objectifs courts (+1 / +1,5 / +2 / +3 %) avec des stops fixes −2 / −3 / −4 % (et −5 % de la base).
 Comparaison en € pour 10 € risqués : la taille de position est choisie pour perdre 10 € au stop (frais compris)."""
 import numpy as np
 import pandas as pd
@@ -20,12 +21,14 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 3
+VERSION = 4
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
 STOP = 0.05
-TARGETS = (0.02, 0.03, 0.04, 0.05)
+MAIN = (0.02, 0.03, 0.04, 0.05)
+SHORT = (0.01, 0.015, 0.02, 0.03)  # objectifs courts, testés avec des stops fixes plus serrés
+TARGETS = tuple(sorted(set(MAIN + SHORT)))
 PIV = 3               # creux : plus bas des 3 bougies avant et des 3 après
 GAP = (4, 48)         # creux précédent entre 1 h et 12 h avant
 MIN_N = 30
@@ -33,7 +36,9 @@ TZ = "Europe/Paris"
 MARGE = 0.003         # stop « creux » : 0,3 % sous le 2e creux
 STOP_MIN = 0.01
 VARS = {"base": "stop −5 %, toutes tendances", "tend": "stop −5 %, au-dessus de la moyenne 200 j",
-        "creux": "stop sous le 2e creux, toutes tendances", "tend+creux": "stop sous le 2e creux, au-dessus de la moyenne 200 j"}
+        "creux": "stop sous le 2e creux, toutes tendances", "tend+creux": "stop sous le 2e creux, au-dessus de la moyenne 200 j",
+        "s2": "stop −2 %", "s3": "stop −3 %", "s4": "stop −4 %"}
+SFIX = {"s2": 0.02, "s3": 0.03, "s4": 0.04}
 DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, ETH, BTC, XRP, LTC, LINK, QNT"
 
 
@@ -41,8 +46,18 @@ def _net(px, E):
     return (px * (1 - COST) / (E * (1 + COST)) - 1) * 100
 
 
+def _k(t):
+    """Nom de colonne d'un objectif : 0.015 → « 1.5 », 0.02 → « 2 »."""
+    return f"{t * 100:g}"
+
+
+def _p(t):
+    return f"{t * 100:g}".replace(".", ",")
+
+
 def _stop(E, p2, var):
-    """Prix du stop : −5 % fixe, ou 0,3 % sous le 2e creux borné entre −1 % et −5 %."""
+    """Prix du stop : −5 % fixe, stop fixe plus serré (s2/s3/s4), ou 0,3 % sous le 2e creux borné entre −1 % et −5 %."""
+    if var in SFIX: return E * (1 - SFIX[var])
     if "creux" not in var: return E * (1 - STOP)
     return min(max(p2 * (1 - MARGE), E * (1 - STOP)), E * (1 - STOP_MIN))
 
@@ -149,7 +164,7 @@ def _coin(sym, days):
                 risk = -_net(S, E)                            # perte nette au stop, en %
                 r = dict(info, t=idx[f], E=E, S=S, risque=risk)
                 for t, x in X.items():
-                    k = int(round(t * 100))
+                    k = _k(t)
                     r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = (x[0], x[1], (x[2] - f + 1) / 4) if x else (np.nan, "en cours", np.nan)
                     r[f"e{k}"] = r[f"r{k}"] / risk * 10            # € pour 10 € risqués
                 rows.append(r)
@@ -195,9 +210,9 @@ def _agg(X, col):
     return dict(n=len(r), m=r.mean(), win=(r > 0).mean() * 100, marge=1.96 * r.std() / np.sqrt(len(r)) if len(r) > 1 else np.nan)
 
 
-def be(t):
+def be(t, stop=STOP):
     """% de gagnants nécessaire pour ne rien perdre : gain net à l'objectif contre perte nette au stop."""
-    g, p = _net(1 + t, 1), -_net(1 - STOP, 1)
+    g, p = _net(1 + t, 1), -_net(1 - stop, 1)
     return p / (g + p) * 100
 
 
@@ -224,11 +239,11 @@ def report(V, live, miss, hist):
          "pas de limite de temps (en position tant que ni l'un ni l'autre n'est touché). 0,1 % par ordre. "
          "A = 1re moitié (choix), B = 2de moitié (vérification).",
          "Seuil de rentabilité (frais compris, sortie au prix exact du stop) : il faut " + ", ".join(
-             f"≈ {be(t):.0f} % de gagnants avec +{t * 100:.0f} %" for t in TARGETS) + ".", ""]
+             f"≈ {be(t):.0f} % de gagnants avec +{t * 100:.0f} %" for t in MAIN) + ".", ""]
     L.append("RÉSULTAT PAR OBJECTIF (moyenne par trade, nette de frais)")
     best, bm = None, -1e9
-    for t in TARGETS:
-        k = int(round(t * 100)); col = f"r{k}"
+    for t in MAIN:
+        k = _k(t); col = f"r{k}"
         A, B = _agg(T[T["période"] == "A"], col), _agg(T[T["période"] == "B"], col)
         mot = T[f"m{k}"].value_counts(normalize=True) * 100
         du = T[f"d{k}"].dropna()
@@ -242,17 +257,18 @@ def report(V, live, miss, hist):
     if best is None:
         L.append("Pas assez de trades pour conclure (30 minimum par moitié).")
         best = 0.03
-    col = f"r{int(round(best * 100))}"
+    col = f"r{_k(best)}"
     # variantes : comparées en € pour 10 € risqués (le stop « creux » est plus court, donc la position plus grosse)
     L += ["", "VARIANTES (€ gagnés ou perdus par trade pour 10 € risqués, frais compris ; ✅ = positif sur A et B, ⭐ = B positif même au bas de la marge)"]
     bv, bvt, bvm = None, best, -1e9
     for var, lab in VARS.items():
+        if var in SFIX: continue
         X = V[V["var"] == var]
         if not len(X): L.append(f"• {lab} : aucun trade"); continue
         rk = X.risque.median()
         L.append(f"{lab} · {len(X)} trades · stop médian −{rk:.1f} % (frais compris)")
-        for t in TARGETS:
-            k = int(round(t * 100))
+        for t in MAIN:
+            k = _k(t)
             A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
             ok = A["n"] >= MIN_N and B["n"] >= MIN_N
             flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
@@ -262,7 +278,25 @@ def report(V, live, miss, hist):
             if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]   # seulement si B confirme
     nt = V[V["var"] == "base"].groupby("crypto").tend.any()
     if (~nt).any(): L.append("   (jamais au-dessus de la moyenne 200 j pendant les signaux, ou moins de 200 j d'historique : " + ", ".join(nt[~nt].index) + ")")
-    if bv: L.append(f"→ Retenue (positive sur A et B, la meilleure sur A) : {VARS[bv]}, objectif +{bvt * 100:.0f} %.")
+    # objectifs courts : stops fixes −2 / −3 / −4 / −5 %, toutes tendances
+    L += ["", "OBJECTIFS COURTS (stops fixes, toutes tendances ; € par trade pour 10 € risqués, frais compris ; "
+              "« il faut » = % de gagnants pour ne rien perdre)"]
+    for var in ("s2", "s3", "s4", "base"):
+        X = V[V["var"] == var]
+        sp = SFIX.get(var, STOP)
+        if not len(X): L.append(f"• stop −{sp * 100:.0f} % : aucun trade"); continue
+        L.append(f"stop −{sp * 100:.0f} % · {len(X)} trades")
+        for t in SHORT:
+            k = _k(t)
+            A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
+            ok = A["n"] >= MIN_N and B["n"] >= MIN_N
+            flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants)" if A["n"] else "pas de trade"
+            fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
+            du = X[f"d{k}"].median()
+            L.append(f"   {flag} +{_p(t)} % (il faut {be(t, sp):.0f} %) : A {fa} · B {fb} · durée médiane {du:.0f} h")
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+    if bv: L.append(f"→ Retenue (positive sur A et B, la meilleure sur A) : {VARS[bv]}, objectif +{_p(bvt)} %.")
     else: L.append("→ Aucune variante n'est positive à la fois sur A et sur B : ne pas trader ce signal.")
     L += ["", f"PLUS LE RSI 1 H EST BAS, MIEUX C'EST ? (objectif +{best * 100:.0f} %, choisi sur A)"]
     T["_z"] = pd.cut(T.rsi1h_min, [-1, 20, 25, 30], labels=["RSI 1 h ≤ 20", "20 à 25", "25 à 30"])
@@ -289,7 +323,7 @@ def report(V, live, miss, hist):
           f"{r[col]:+.2f} % ({r['m' + col[1:]]})"]
     lv = live[live["var"] == bv] if bv and len(live) else live.iloc[0:0]
     if len(lv):
-        L += ["", f"AUJOURD'HUI (variante {VARS[bv]}, objectif +{bvt * 100:.0f} %)"]
+        L += ["", f"AUJOURD'HUI (variante {VARS[bv]}, objectif +{_p(bvt)} %)"]
         for x in lv.itertuples():
             if x.état.startswith("RSI"):
                 tw = "" if "tend" not in bv or x.tend else " · ⚠️ sous la moyenne 200 j : ne pas acheter"
@@ -298,9 +332,9 @@ def report(V, live, miss, hist):
             elif x.état.startswith("divergence"):
                 S = _stop(x.prix, x.prix2, bv)
                 L.append(f"• {x.crypto} : ➜ divergence confirmée (creux {x.prix2:.6g}, RSI 15 min {x.rsi1:.0f} → {x.rsi2:.0f}) : acheter vers {x.prix:.6g}, "
-                         f"stop {S:.6g} ({(S / x.prix - 1) * 100:+.1f} %), objectif +{bvt * 100:.0f} % = {x.prix * (1 + bvt):.6g}")
+                         f"stop {S:.6g} ({(S / x.prix - 1) * 100:+.1f} %), objectif +{_p(bvt)} % = {x.prix * (1 + bvt):.6g}")
             else:
                 L.append(f"• {x.crypto} : position du test en cours depuis le {x.t.tz_convert(TZ):%d/%m %H:%M} à {x.E:.6g} · "
-                         f"stop {x.S:.6g} · objectif +{bvt * 100:.0f} % = {x.E * (1 + bvt):.6g}")
+                         f"stop {x.S:.6g} · objectif +{_p(bvt)} % = {x.E * (1 + bvt):.6g}")
     if miss: L += ["", "Sans données : " + ", ".join(miss)]
     return "\n".join(L)
