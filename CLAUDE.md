@@ -7,6 +7,7 @@
    - limites des API (nombre de requêtes, poids, historique disponible, hôtes bloqués depuis Streamlit Cloud) ;
    - cas limites : données absentes, NaN, cryptos non cotées, tickers en double, tokens cotés par 1000 (1000PEPE, kPEPE) ;
    - cohérence des textes affichés avec les calculs.
+   - si le calcul de l'étude (etude.py) change : augmenter etude.VERSION (l'app signale alors les résultats anciens).
 2. Tests : test ciblé du changement + tests de non-régression de l'app (AppTest), pyflakes.
 3. Dans la réponse : dire ce que la relecture a trouvé et corrigé, ou qu'elle n'a rien trouvé, et ce qui n'a pas pu être vérifié
    (ex. données réelles inaccessibles depuis l'environnement de test).

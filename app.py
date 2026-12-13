@@ -554,26 +554,31 @@ with tab5:
         # ---------- 🔬 Étude complète des départs de hausse ----------
         st.markdown("---")
         st.markdown("**🔬 Étude complète : quels critères, visibles AVANT l'entrée, donnent un résultat positif ?**")
-        st.caption("Tous les départs de hausse de l'année (bougie 1 h ≥ +3 % avec volume ×3), pumps ou pas. Trois entrées comparées : au marché ~10 min "
+        st.caption("Tous les départs de hausse (bougie ≥ +x % avec volume ×y, selon l'unité choisie), pumps ou pas. Trois entrées comparées : au marché ~10 min "
                    f"après, ou ordre limite sur repli (mi-bougie, ouverture de la bougie) ; {etude.COST} % par ordre, stop, moitié vendue à +2× le risque puis stop suiveur. "
                    "Critères choisis sur la 1re moitié de la période, vérifiés sur la 2de. Long : 3 à 15 minutes (5 min = le plus long).")
         et_tf = st.radio("Unité de temps", list(etude.TFS), index=1, horizontal=True, key="et_tf",
                          format_func=lambda u: f"{u} · {etude.TFS[u][1]} jours · signal +{etude.TFS[u][2]:g} % et volume ×{etude.TFS[u][3]:g}")
         et_fl = st.toggle("Ajouter les flux (futures Gate, Corée Upbit, Hyperliquid) · 160 derniers jours, plus long", value=True, key="et_fl")
         if st.button("🔬 Lancer l'étude", key="et_go", width="stretch"):
-            bar = st.progress(0.0, text="Lecture des bougies 1 h sur 12 mois…")
+            bar = st.progress(0.0, text=f"Lecture des bougies {et_tf} sur {etude.TFS[et_tf][1]} jours…")
             try:
                 S_, nr_, miss_ = etude.run(int(st.session_state.get("pp_n", 300)), tf=et_tf, with_flows=et_fl,
                                            progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
                 if not len(S_): raise RuntimeError("Aucun signal : données indisponibles.")
                 bar.progress(1.0, text="Calcul des critères…")
                 st.session_state.res_et = dict(S=S_, nr=nr_, miss=miss_, st={c: etude.study(S_, c) for c in etude.ENTRIES},
-                                              stf=etude.study_flows(S_))
+                                              stf=etude.study_flows(S_), tf=et_tf, fl=bool(et_fl), v=etude.VERSION)
             except Exception as e:
                 st.error(str(e)); st.session_state.res_et = None
             bar.empty()
         ET = st.session_state.get("res_et")
         if ET and isinstance(ET.get("st"), dict):
+            if ET.get("v") != etude.VERSION:
+                st.warning("⚠️ Résultat calculé avec une ancienne version de l'étude : relance l'étude pour avoir les corrections.")
+            elif (ET.get("tf"), ET.get("fl")) != (et_tf, bool(et_fl)):
+                st.warning(f"⚠️ Résultat affiché = étude **{ET.get('tf')}** {'avec' if ET.get('fl') else 'sans'} flux. "
+                           f"Pour l'étude **{et_tf}** {'avec' if et_fl else 'sans'} flux, clique « Lancer l'étude ».")
             kv([(f"{'Au marché' if c == 'res' else 'Repli 50 %' if c == 'r50' else 'Repli 100 %'} · B",
                  f"{ET['st'][c][0]['€ B'].iloc[0]:+.2f} €" if len(ET["st"][c][0]) else "–",
                  f"A {ET['st'][c][0]['€ A'].iloc[0]:+.2f} € · rempli {ET['S'][c].notna().mean() * 100:.0f} %" if len(ET["st"][c][0]) else "")
