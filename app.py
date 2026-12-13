@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -272,7 +272,7 @@ with tab4:
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
     st.markdown("### 📈 Marché")
-    mk_t1, mk_t2 = st.tabs(["🚀 Hausses", "🧭 Narratifs"])
+    mk_t1, mk_t2, mk_t3 = st.tabs(["🚀 Hausses", "🧭 Narratifs", "💥 Pumps"])
     with mk_t1:
         st.caption("Variation du prix sur 1 h, 4 h et 24 h glissantes. « Volume » : les cryptos les plus échangées sur Binance "
                    "(y compris des petites capitalisations qui bougent beaucoup). « Market cap » : les plus grosses capitalisations "
@@ -488,3 +488,52 @@ with tab5:
                                 st.code(narratifs.text(row.narratif, row["24 h"], S, mem[sel][1]), language=None)
             elif not sel:
                 st.caption("👆 Touche un narratif dans le tableau.")
+
+    # ---------- 💥 Pumps de l'année ----------
+    with mk_t3:
+        st.caption("Cryptos du top market cap qui ont fait plus de +X % en moins de 24 h sur les 12 derniers mois : du plus bas "
+                   "d'une bougie 1 h au plus haut des 23 h suivantes (le bas toujours AVANT le haut). Un pump par période de 48 h ; "
+                   "les 2 premiers jours de cotation sont ignorés. Bougies Binance (sinon OKX, Gate) : long, compte 2 à 5 minutes.")
+        c1, c2 = st.columns(2)
+        pp_thr = c1.selectbox("Hausse minimum en < 24 h", [100, 50, 200], index=0, key="pp_thr", format_func=lambda v: f"+{v} %")
+        pp_n = c2.selectbox("Cryptos", [300, 200, 100], index=0, key="pp_n", format_func=lambda v: f"top {v} market cap")
+        if st.button("💥 Chercher les pumps", type="primary", key="pp_go", width="stretch"):
+            bar = st.progress(0.0, text="Lecture des bougies 1 h sur 12 mois…")
+            try:
+                E_, nread_, miss_, src_ = pumps.scan(pp_n, 365, float(pp_thr),
+                                                     progress=lambda i, n: bar.progress(i / n, text=f"Lecture des bougies… {i}/{n}"))
+                st.session_state.res_pp = dict(E=E_, nread=nread_, miss=miss_, thr=pp_thr, n=pp_n, t=pd.Timestamp.now(tz="UTC"))
+            except Exception as e:
+                st.error(str(e)); st.session_state.res_pp = None
+            bar.empty()
+        PP = st.session_state.get("res_pp")
+        if PP:
+            E = PP["E"]
+            st.markdown(f"<span class='small'>{PP['nread']} cryptos lues sur {PP['n']} · {PP['t'].tz_convert(TZ):%d/%m %H:%M}"
+                        + (f" · sans données : {', '.join(PP['miss'][:15])}{' …' if len(PP['miss']) > 15 else ''}" if PP["miss"] else "")
+                        + "</span>", unsafe_allow_html=True)
+            if not len(E):
+                st.info(f"Aucune crypto n'a fait +{PP['thr']} % en moins de 24 h sur l'année.")
+            else:
+                B = pumps.best(E)
+                kv([("Cryptos concernées", f"{len(B)}", f"sur {PP['nread']}"), ("Pumps au total", f"{len(E)}", "un par 48 h max"),
+                    ("Rendu 7 j après", f"{B.après7j.median():+.0f} %", "médiane, depuis le sommet")])
+                pc_ = {k: st.column_config.NumberColumn(k, format="%+.0f %%") for k in ("hausse", "7 j après", "aujourd'hui")}
+
+                def pp_show(R, h=None):
+                    D = pd.DataFrame({"crypto": "https://www.tradingview.com/chart/?symbol=" + R.crypto + "USDT",
+                                      "début": R["début"].dt.tz_convert(TZ).dt.strftime("%d/%m/%y %H:%M"),
+                                      "hausse": R.hausse, "durée h": R["durée"].round(0), "bas": R.bas.map(pumps.data_fp),
+                                      "sommet": R.sommet.map(pumps.data_fp), "7 j après": R["après7j"], "aujourd'hui": R.maintenant,
+                                      "pumps/an": R.pumps, "# cap": R.rang})
+                    st.dataframe(D, hide_index=True, width="stretch", height=h, column_config={
+                        "crypto": st.column_config.LinkColumn("crypto", display_text=r"symbol=(.*)USDT"), **pc_})
+
+                st.markdown(f"**Le plus gros pump de chaque crypto** ({len(B)}) · « 7 j après » et « aujourd'hui » : prix comparé au sommet")
+                pp_show(B, min(35 * len(B) + 40, 760))
+                with st.expander(f"Tous les pumps ({len(E)})"):
+                    pp_show(E.sort_values("début", ascending=False), min(35 * len(E) + 40, 600))
+                with st.expander("📋 Texte à copier"):
+                    st.code(pumps.text(E, 20, PP["thr"], PP["n"], PP["t"]), language=None)
+                st.caption("Le top market cap est celui d'AUJOURD'HUI : une crypto qui a pumpé puis coulé hors du top n'apparaît pas. "
+                           "Pas un conseil financier.")
