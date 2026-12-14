@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 17
+VERSION = 18
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -258,6 +258,25 @@ def _coin(sym, days, decal=0, btc=None):
         b30 = bool(rr.iat[j] < 30) if j >= 0 and rr.index[j] >= tc - pd.Timedelta(hours=2) and np.isfinite(rr.iat[j]) else np.nan
         return vs, b30
 
+    def chute(p2):
+        """Chute avant le signal, connue à la clôture du creux 2 : (% entre le plus haut des 24 h d'avant et la clôture du
+        creux 2, heures entre ce plus haut et la clôture du creux 2)."""
+        a = idx.searchsorted(idx[p2] - pd.Timedelta(hours=24))
+        k = a + int(np.argmax(h[a:p2 + 1]))
+        return (c[p2] / h[k] - 1) * 100, (idx[p2] + pd.Timedelta(minutes=15) - idx[k]).total_seconds() / 3600
+
+    def rebond(f, E):
+        """Après l'achat (pour comprendre, pas pour décider) : plus haut atteint avant que le stop −5 % soit touché, dans les
+        48 h, en %, et heures pour l'atteindre. La bougie qui touche le stop est exclue (son haut a pu venir après)."""
+        end = idx.searchsorted(idx[f] + pd.Timedelta(hours=48))
+        js = np.flatnonzero(l[f:end] <= E * (1 - STOP))
+        if not len(js) and idx[-1] + pd.Timedelta(minutes=15) < idx[f] + pd.Timedelta(hours=48):
+            return np.nan, np.nan                                         # fin des données : pas encore connu
+        hh = h[f:f + (js[0] if len(js) else end - f)]
+        if not len(hh): return 0.0, 0.0
+        km = int(np.argmax(hh))
+        return (hh[km] / E - 1) * 100, (idx[f + km] + pd.Timedelta(minutes=15) - idx[f]).total_seconds() / 3600
+
     # tendance de fond : clôture journalière > moyenne 200 j, connue à la clôture du jour (index = ouverture)
     try:
         dd, _ = data.candles(sym, "1d", days + decal + 260, fetchers=fx)
@@ -309,6 +328,7 @@ def _coin(sym, days, decal=0, btc=None):
                             vol=vol, var=var, tend=up_at(tconf))
                 if cb is not None: info.update(cassure=idx[cb], rsi_cas=r15[cb])
                 info["vs_btc"], info["btc30"] = ctx_btc(p2)
+                info["chute"], info["dchute"] = chute(p2)
                 if var in ("base", "s3"):                         # pour l'analyse : cette divergence a-t-elle cassé la droite ?
                     for md in (1, 2):
                         q = cassure(p1, p2, k0, md, "c")
@@ -328,6 +348,7 @@ def _coin(sym, days, decal=0, btc=None):
                 X = _trade(o, h, l, f, E, S, E * (1 + TRAIL[var]) if var in TRAIL else None, exf)
                 risk = -_net(S, E)                            # perte nette au stop, en %
                 r = dict(info, t=idx[f], E=E, S=S, risque=risk)
+                if var == "base": r["reb"], r["treb"] = rebond(f, E)
                 for t, x in X.items():
                     k = _k(t)
                     # durée en heures, de l'ouverture de l'achat à la clôture de la bougie de sortie (heures réelles)
@@ -741,6 +762,24 @@ def report(V, live, miss, hist):
         L.append(_grp(fl, z, X, col))
     nv = int(T.vol.isna().sum())
     if nv: L.append(f"   ({nv} trade{'s' if nv > 1 else ''} sans volume de référence : début d'historique)")
+    if "chute" in T and T.chute.notna().any():
+        L += ["", "GROSSE CHUTE RAPIDE AVANT LE SIGNAL ? (chute = du plus haut des 24 h d'avant à la clôture du creux 2, connue avant "
+                  "l'achat ; version de base, stop −5 % ; « remonte » = plus haut atteint après l'achat avant le stop −5 %, sur 48 h max, "
+                  "pour comprendre, pas pour décider)"]
+        T["_c"] = pd.cut(T.chute, [-np.inf, -30, -20, -10, np.inf], right=False,
+                         labels=["chute de 30 % ou plus", "chute de 20 à 30 %", "chute de 10 à 20 %", "chute de moins de 10 %"])
+        for z, X in T.groupby("_c", observed=True):
+            ok_ = lambda k: (lambda A, B: A["n"] >= MIN_N and B["n"] >= MIN_N and A["m"] > 0 and B["m"] > 0)(
+                _agg(X[X["période"] == "A"], k), _agg(X[X["période"] == "B"], k))
+            fl = "✅ " if ok_("e2") or ok_("e5") else "• "
+            rb = X.reb.dropna()
+            pr = " · ".join(f"+{p_} % atteint {(rb >= p_).mean() * 100:.0f} %" for p_ in (2, 3, 5, 10)) if len(rb) else "–"
+            L.append(f"{fl}{z} ({len(X)} trade{'s' if len(X) > 1 else ''}, chute en {_dur(X.dchute.median())} en médiane, "
+                     f"{', '.join(sorted(X.crypto.value_counts().index[:5]))}{'…' if X.crypto.nunique() > 5 else ''})")
+            L.append("   " + _grp("", "objectif +2 %", X, "e2", "€").strip())
+            L.append("   " + _grp("", "objectif +5 %", X, "e5", "€").strip())
+            if len(rb):
+                L.append(f"   remonte avant le stop : médiane +{rb.median():.1f} % (atteint en {_dur(X.treb.median())}) · {pr}")
     if "vs_btc" in T and T.vs_btc.notna().any():
         L += ["", f"CONTEXTE BTC à la clôture du creux 2 (objectif +{best * 100:.0f} %, version de base) : variation 24 h de la crypto "
                   "moins celle de BTC, et RSI 1 h de BTC"]
