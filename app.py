@@ -104,13 +104,13 @@ with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_sta
 MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
 ML = "ma liste"
 
-def _rd_chart(r, d, i):
-    """Schéma d'un trade du test RSI + divergence : bougies 15 min + RSI 15 min, avec signal, creux, achat, stop, objectif."""
+def _rd_chart(r, d, i, tf=15):
+    """Schéma d'un trade du test RSI + divergence : bougies et RSI de la divergence (15 ou 30 min), avec signal, creux, achat, stop, objectif."""
     from plotly.subplots import make_subplots
     tz = rsidiv.TZ
     ts = rsidiv.exit_time(r)
     d = d.copy(); d.index = d.index.tz_convert(tz)
-    pas = "15 min"
+    pas = f"{tf} min"
     if len(d) > 480:                                       # trade long : bougies 1 h pour rester lisible
         ag = {"open": "first", "high": "max", "low": "min", "close": "last", "rsi": "last"}
         if "rsi1h" in d: ag["rsi1h"] = "last"
@@ -135,7 +135,7 @@ def _rd_chart(r, d, i):
     if len(hi):
         fig.add_trace(go.Scatter(x=[hi.high.idxmax()], y=[hi.high.max()], mode="markers+text", text=[f"+{r.x2:.2f} %"],
                                  textposition="top center", marker=dict(symbol="diamond", size=9, color="#7e57c2")), row=1, col=1)
-    fig.add_trace(go.Scatter(x=d.index, y=d.rsi, mode="lines", name="RSI 15 min", line=dict(color="#7e57c2", width=1.3)), row=2, col=1)
+    fig.add_trace(go.Scatter(x=d.index, y=d.rsi, mode="lines", name=f"RSI {tf} min", line=dict(color="#7e57c2", width=1.3)), row=2, col=1)
     if "rsi1h" in d:                                       # RSI 1 h : marches d'escalier, valeur connue à la clôture de chaque heure
         fig.add_trace(go.Scatter(x=d.index, y=d.rsi1h, mode="lines", name="RSI 1 h", line=dict(color="#1565c0", width=2.2, shape="hv")),
                       row=2, col=1)
@@ -144,7 +144,7 @@ def _rd_chart(r, d, i):
                              marker=dict(size=9, color=["#2196f3", "#ff9800"])), row=2, col=1)
     fig.update_layout(height=470, showlegend=False, margin=dict(l=45, r=10, t=45, b=30), xaxis_rangeslider_visible=False,
                       title=dict(text=f"{i}. {r.crypto} · achat {T0:%d/%m/%y %H:%M}<br>stop touché {T1:%d/%m %H:%M} · bougies {pas}", font=dict(size=12)))
-    fig.add_annotation(text="<span style='color:#7e57c2'>RSI 15 min</span> · <span style='color:#1565c0'><b>RSI 1 h</b></span>",
+    fig.add_annotation(text=f"<span style='color:#7e57c2'>RSI {tf} min</span> · <span style='color:#1565c0'><b>RSI 1 h</b></span>",
                        xref="paper", yref="paper", x=0, y=0.29, showarrow=False, xanchor="left", font=dict(size=10))
     fig.update_yaxes(title_text="RSI", title_font=dict(size=10), range=[0, 100], row=2, col=1)
     fig.update_xaxes(tickformat="%d/%m %Hh", tickfont=dict(size=9))
@@ -816,6 +816,10 @@ with tab6:
                             "top 300 : jusqu'à 1 heure. « 201 à 300 » : seulement les cryptos que le top 200 n'a pas vues (pour confirmer une règle). "
                             "Garde l'écran allumé pendant le test.")
     rd_list = st.text_input("Ma liste", value=rsidiv.DEFAULT, key="rd_list") if rd_mode == "Ma liste" else None
+    rd_tf = st.radio("Divergence en", ["15 min", "30 min"], horizontal=True, key="rd_tf",
+                     help="Bougies où se lisent les 2 creux et le RSI de la divergence. Le RSI 1 h sous 30, les 48 h, le délai de 4 h "
+                          "entre les creux (au moins 1 h en 30 min), le stop et les objectifs restent les mêmes ; le stop et les objectifs "
+                          "sont toujours suivis en bougies 15 min.")
     rd_per = st.radio("Période", ["12 derniers mois", "12 mois d'avant (contrôle)"], horizontal=True, key="rd_per",
                       help="Contrôle : les 12 mois qui précèdent. Si tu as choisi tes cryptos d'après les résultats des 12 derniers mois, "
                            "c'est la seule période qui les juge honnêtement (elle n'a pas servi à les choisir).")
@@ -826,9 +830,10 @@ with tab6:
             if rd_list is not None: syms_ = data.parse_list(rd_list)
             elif rd_mode == "201 à 300": syms_ = rsidiv.top(300)[0][200:]
             else: syms_ = rsidiv.top(int(rd_mode.split()[1]))[0]
-            T_, live_, miss_, hist_, ex_ = rsidiv.run(syms_, decal=dec_,
+            tf_ = int(rd_tf.split()[0])
+            T_, live_, miss_, hist_, ex_ = rsidiv.run(syms_, decal=dec_, tf=tf_,
                                                       progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
-            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION, decal=dec_,
+            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION, decal=dec_, tf=tf_,
                                            univ=rd_mode if rd_list is None else "ma liste")
         except Exception as e:
             st.error(str(e)); st.session_state.res_rd = None
@@ -837,9 +842,10 @@ with tab6:
     if RDs and RDs.get("v") != rsidiv.VERSION:
         st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
     elif RDs:
-        rep_ = ((f"Cryptos : {RDs['univ']}\n" if RDs.get("univ") else "")
+        tf_r = RDs.get("tf", 15)
+        rep_ = ((f"Cryptos : {RDs['univ']}{' · divergence 30 min' if tf_r == 30 else ''}\n" if RDs.get("univ") else "")
                 + ("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if RDs.get("decal") else "")
-                + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]))
+                + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"], tf_r))
         with st.expander("📋 Résumé à copier (verdict, contexte BTC, volume) : court, pour le téléphone", expanded=True):
             st.code(rsidiv.short(rep_), language=None)
         with st.expander("📋 Texte complet (RSI + divergence)", expanded=False):
@@ -847,12 +853,12 @@ with tab6:
         P_ = rsidiv.losers(RDs["T"])
         if len(P_) and RDs.get("ex"):
             with st.expander("📈 Schémas des 10 trades perdants tirés au hasard (stop −5 %, objectif +2 %)", expanded=False):
-                st.caption("Haut : bougies 15 min (heure de Paris). Bande rose = bougie 1 h dont le RSI clôture sous 30. "
-                           "🔵 1 = clôture du creux 1 (RSI 15 min < 30) → 🟠 2 = clôture du creux 2 (plus bas ou au plus +0,5 %) = divergence ; ▲ vert = achat à la clôture du creux 2. "
+                st.caption(f"Haut : bougies {tf_r} min (heure de Paris). Bande rose = bougie 1 h dont le RSI clôture sous 30. "
+                           f"🔵 1 = clôture du creux 1 (RSI {tf_r} min < 30) → 🟠 2 = clôture du creux 2 (plus bas ou au plus +0,5 %) = divergence ; ▲ vert = achat à la clôture du creux 2. "
                            "Lignes : objectif +2 % (vert), prix d'achat (gris), stop −5 % (rouge) ; ✖ = stop touché ; ◆ = plus haut avant le stop. "
-                           "Bas : RSI 15 min (violet), avec le RSI qui monte du creux 1 au creux 2 (la divergence), et RSI 1 h (bleu épais, "
+                           f"Bas : RSI {tf_r} min (violet), avec le RSI qui monte du creux 1 au creux 2 (la divergence), et RSI 1 h (bleu épais, "
                            "valeur connue à la clôture de chaque heure).")
                 for i_, r_ in enumerate(P_.itertuples(), 1):
                     if i_ in RDs["ex"]:
-                        st.plotly_chart(_rd_chart(r_, RDs["ex"][i_], i_), width="stretch", config={"displayModeBar": False}, key=f"rd_ex_{i_}")
+                        st.plotly_chart(_rd_chart(r_, RDs["ex"][i_], i_, tf_r), width="stretch", config={"displayModeBar": False}, key=f"rd_ex_{i_}")
 

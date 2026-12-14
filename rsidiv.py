@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 19
+VERSION = 20
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -152,21 +152,36 @@ def _btc_ref(days, decal=0):
     return dict(c=df.close, r1=pd.Series(rsi(H.c).to_numpy(), index=H.index + pd.Timedelta(hours=1)))
 
 
-def _coin(sym, days, decal=0, btc=None):
-    """decal : nombre de jours retirés à la fin (0 = les 12 derniers mois ; 365 = les 12 mois d'avant, période de contrôle).
+def _coin(sym, days, decal=0, btc=None, tf=15):
+    """tf : unité des bougies de la divergence (15 ou 30 min) ; les achats et ventes se suivent toujours en 15 min.
+    decal : nombre de jours retirés à la fin (0 = les 12 derniers mois ; 365 = les 12 mois d'avant, période de contrôle).
     Les trades ouverts avant la fin de la période vont jusqu'à leur sortie réelle."""
     fx = (data.candles_binance, data.candles_gate, data.candles_okx)
     df, _ = data.candles(sym, "15m", (days + decal + 5) * 96, fetchers=fx)
     if df is None: raise ValueError("aucune bougie 15 min reçue (Binance, Gate et OKX injoignables ou limite de requêtes)")
     if len(df) < 96 * 10: raise ValueError(f"seulement {len(df) / 96:.0f} jours de bougies 15 min")
     df = df[~df.index.duplicated()]
+    d15 = df                                             # bougies 15 min : suivi des trades (stop, objectifs)
+    if tf != 15:                                         # bougies de la divergence : 30 min complètes (2 bougies 15 min)
+        df = df.groupby(df.index.floor(f"{tf}min")).agg(open=("open", "first"), high=("high", "max"), low=("low", "min"),
+                                                         close=("close", "last"), volume=("volume", "sum"), nb=("close", "size"))
+        df = df[df.nb == tf // 15].drop(columns="nb")
+    B = pd.Timedelta(minutes=tf)                         # durée d'une bougie de décision
+    NB = 60 // tf                                        # bougies par heure
+    win, gap = 48 * NB, (2, 4 * NB)                      # 48 h de surveillance ; creux 2 de 2 bougies à 4 h après le creux 1
+    Ti = d15.index
+    To, Th, Tl = (d15[k].to_numpy() for k in ("open", "high", "low"))
     idx = df.index
+
+    def tb(i):
+        """Bougie 15 min qui ouvre en même temps que la bougie de décision i (au-delà des données : hors tableau)."""
+        return int(Ti.searchsorted(idx[i])) if i < len(idx) else len(Ti) + (i - len(idx))
     o, h, l, c = (df[k].to_numpy() for k in ("open", "high", "low", "close"))
     r15 = rsi(df.close).to_numpy()
     # RSI 1 h sur des heures complètes (4 bougies de 15 min), connu à la clôture de l'heure
     g = idx.floor("h")
     H = df.groupby(g).agg(c=("close", "last"), n=("close", "size"), v=("volume", "sum"))
-    H = H[H.n == 4]
+    H = H[H.n == NB]
     # volume 1 h moyen des 7 jours (168 h complètes) AVANT chaque heure
     vbase = H.v.rolling(168, min_periods=120).mean().shift(1).to_numpy()
     hv = H.v.to_numpy()
@@ -181,13 +196,13 @@ def _coin(sym, days, decal=0, btc=None):
     # -1 quand le dernier RSI 1 h clôturé est ≥ 30
     ar = np.arange(len(below))
     run = np.where(below, np.maximum.accumulate(np.where(st, ar, -1)), -1)
-    run15 = pd.Series(run, index=known).reindex(idx + pd.Timedelta(minutes=15), method="ffill").fillna(-1).to_numpy().astype(int)
+    run15 = pd.Series(run, index=known).reindex(idx + B, method="ffill").fillna(-1).to_numpy().astype(int)
     sid = ar[st]                                          # numéro d'épisode de chaque signal
     r1c = pd.Series(r1.to_numpy(), index=known)
 
     def _r1_at(t):
         """Dernier RSI 1 h clôturé à la clôture de la bougie 15 min qui ouvre à t."""
-        j = known.searchsorted(t + pd.Timedelta(minutes=15), side="right") - 1
+        j = known.searchsorted(t + B, side="right") - 1
         return r1c.iat[j] if j >= 0 else np.nan
     # minimum du RSI 1 h connu jusqu'à chaque instant (pour « plus c'est bas, mieux c'est »)
     r1v = r1.to_numpy()
@@ -207,8 +222,8 @@ def _coin(sym, days, decal=0, btc=None):
         S'il y a plusieurs creux 1 possibles, on garde celui au RSI le plus bas."""
         if (i, lo) in _dv: return _dv[i, lo]
         best, m, rm = -1, np.inf, -np.inf                    # m, rm : clôture min et RSI max des bougies entre j et i
-        for j in range(i - 1, max(i - GAP[1], lo, 0) - 1, -1):
-            if j <= i - GAP[0] and c1[j] and run15[j] == rid and c[i] < m and c[i] <= c[j] * (1 + TOL) and r15[i] >= r15[j] + RSI_ECART \
+        for j in range(i - 1, max(i - gap[1], lo, 0) - 1, -1):
+            if j <= i - gap[0] and c1[j] and run15[j] == rid and c[i] < m and c[i] <= c[j] * (1 + TOL) and r15[i] >= r15[j] + RSI_ECART \
                     and (best < 0 or r15[j] < r15[best]):
                 best = j
             m, rm = min(m, c[j]), max(rm, r15[j])
@@ -218,7 +233,7 @@ def _coin(sym, days, decal=0, btc=None):
     def droite(p1, p2, k0, mode):
         """Droite de tendance baissière du RSI 15 min, connue à la clôture du creux 2 : fonction q -> valeur, ou None
         si le 2e sommet n'est pas plus bas que le 1er (pas de tendance baissière)."""
-        a0 = max(p1 - GAP[1], 0) if mode == 1 else max(k0 - 4, 0)
+        a0 = max(p1 - gap[1], 0) if mode == 1 else max(k0 - NB, 0)
         if a0 >= p1 or p2 - p1 < 2 or np.isnan(r15[a0:p1]).all() or np.isnan(r15[p1 + 1:p2]).all(): return None
         pa = a0 + int(np.nanargmax(r15[a0:p1]))
         pb = p1 + 1 + int(np.nanargmax(r15[p1 + 1:p2]))
@@ -231,10 +246,10 @@ def _coin(sym, days, decal=0, btc=None):
         ln = droite(p1, p2, k0, mode)
         if ln is None: return None
         if how == "d": return p2 if r15[p2] > ln(p2) else -1
-        for q in range(p2, min(p2 + GAP[1], n - 1) + 1):
+        for q in range(p2, min(p2 + gap[1], n - 1) + 1):
             if q > p2 and c[q] < c[p2]: return -1         # le prix clôture sous le creux 2 : divergence cassée
             if r15[q] > ln(q): return q
-        return -2 if p2 + GAP[1] > n - 1 else -1          # -2 : fin des données avant la fin des 4 h (on ne sait pas encore)
+        return -2 if p2 + gap[1] > n - 1 else -1          # -2 : fin des données avant la fin des 4 h (on ne sait pas encore)
 
     def sortie(p1, p2, k0):
         """Sortie anticipée d'un achat au creux 2 : (bougie dont l'OUVERTURE sert de vente, motif) ou None.
@@ -243,23 +258,24 @@ def _coin(sym, days, decal=0, btc=None):
         Sans droite baissière : seulement la règle « clôture sous le creux 2 dans les 4 h »."""
         ln = droite(p1, p2, k0, 1)
         if ln is not None and r15[p2] > ln(p2): return None              # déjà cassée au creux 2
-        for q in range(p2 + 1, min(p2 + GAP[1], n - 1) + 1):
+        for q in range(p2 + 1, min(p2 + gap[1], n - 1) + 1):
             if ln is not None and r15[q] > ln(q): return None           # cassure : on garde la position
             if c[q] < c[p2]: return (q + 1, "sortie anticipée")
-        if ln is not None and p2 + GAP[1] <= n - 1: return (p2 + GAP[1] + 1, "sortie anticipée")
-        return None if p2 + GAP[1] <= n - 1 else (n + 1, "sortie anticipée")   # (fin des données : pas encore connue)
+        if ln is not None and p2 + gap[1] <= n - 1: return (p2 + gap[1] + 1, "sortie anticipée")
+        return None if p2 + gap[1] <= n - 1 else (n + 1, "sortie anticipée")   # (fin des données : pas encore connue)
 
     def ctx_btc(p2):
         """À la clôture du creux 2 : (variation 24 h de la crypto − celle de BTC, en points de %, BTC sous 30 en RSI 1 h ?)."""
         if btc is None: return np.nan, np.nan
         t = idx[p2]; t24 = t - pd.Timedelta(hours=24)
         j0 = idx.searchsorted(t24, side="right") - 1
-        bc = btc["c"]; jb, jb0 = bc.index.searchsorted(t, side="right") - 1, bc.index.searchsorted(t24, side="right") - 1
+        tb_ = t + B - pd.Timedelta(minutes=15)                            # bougie BTC 15 min qui clôture avec le creux 2
+        bc = btc["c"]; jb, jb0 = bc.index.searchsorted(tb_, side="right") - 1, bc.index.searchsorted(tb_ - pd.Timedelta(hours=24), side="right") - 1
         vs = np.nan
         if j0 >= 0 and jb0 >= 0 and idx[j0] >= t24 - pd.Timedelta(hours=1) and bc.index[jb] >= t - pd.Timedelta(hours=1) \
                 and bc.index[jb0] >= t24 - pd.Timedelta(hours=1):
             vs = ((c[p2] / c[j0]) - (bc.iat[jb] / bc.iat[jb0])) * 100
-        rr = btc["r1"]; tc = t + pd.Timedelta(minutes=15)
+        rr = btc["r1"]; tc = t + B
         j = rr.index.searchsorted(tc, side="right") - 1                 # dernière heure BTC clôturée à la clôture du creux 2
         b30 = bool(rr.iat[j] < 30) if j >= 0 and rr.index[j] >= tc - pd.Timedelta(hours=2) and np.isfinite(rr.iat[j]) else np.nan
         return vs, b30
@@ -269,19 +285,19 @@ def _coin(sym, days, decal=0, btc=None):
         creux 2, heures entre ce plus haut et la clôture du creux 2)."""
         a = idx.searchsorted(idx[p2] - pd.Timedelta(hours=24))
         k = a + int(np.argmax(h[a:p2 + 1]))
-        return (c[p2] / h[k] - 1) * 100, (idx[p2] + pd.Timedelta(minutes=15) - idx[k]).total_seconds() / 3600
+        return (c[p2] / h[k] - 1) * 100, (idx[p2] + B - idx[k]).total_seconds() / 3600
 
     def rebond(f, E):
         """Après l'achat (pour comprendre, pas pour décider) : plus haut atteint avant que le stop −5 % soit touché, dans les
         48 h, en %, et heures pour l'atteindre. La bougie qui touche le stop est exclue (son haut a pu venir après)."""
-        end = idx.searchsorted(idx[f] + pd.Timedelta(hours=48))
-        js = np.flatnonzero(l[f:end] <= E * (1 - STOP))
-        if not len(js) and idx[-1] + pd.Timedelta(minutes=15) < idx[f] + pd.Timedelta(hours=48):
+        end = Ti.searchsorted(Ti[f] + pd.Timedelta(hours=48))      # f : bougie 15 min de l'achat
+        js = np.flatnonzero(Tl[f:end] <= E * (1 - STOP))
+        if not len(js) and Ti[-1] + pd.Timedelta(minutes=15) < Ti[f] + pd.Timedelta(hours=48):
             return np.nan, np.nan                                         # fin des données : pas encore connu
-        hh = h[f:f + (js[0] if len(js) else end - f)]
+        hh = Th[f:f + (js[0] if len(js) else end - f)]
         if not len(hh): return 0.0, 0.0
         km = int(np.argmax(hh))
-        return (hh[km] / E - 1) * 100, (idx[f + km] + pd.Timedelta(minutes=15) - idx[f]).total_seconds() / 3600
+        return (hh[km] / E - 1) * 100, (Ti[f + km] + pd.Timedelta(minutes=15) - Ti[f]).total_seconds() / 3600
 
     # tendance de fond : clôture journalière > moyenne 200 j, connue à la clôture du jour (index = ouverture)
     try:
@@ -309,7 +325,7 @@ def _coin(sym, days, decal=0, btc=None):
         for t0, vb, rid in zip(starts, sbase, sid):
             if t0 < t_start or t0 > t_end: continue
             k0 = idx.searchsorted(t0)                           # 1re bougie 15 min après la clôture de l'heure du signal
-            kend = min(k0 + WIN, n)
+            kend = min(k0 + win, n)
             done = False
             # creux 2 : bougies clôturées après la clôture de l'heure du signal (k0 - 1 clôture à t0), dans les 48 h
             for p2 in range(max(k0 - 1, 1), kend - 1 if kend < n else n):
@@ -324,7 +340,7 @@ def _coin(sym, days, decal=0, btc=None):
                     cb = cassure(p1, p2, k0, *DT[var][:2])
                     if cb is None or cb < 0: continue
                     f = cb + 1
-                tconf = idx[p2] + pd.Timedelta(minutes=15)        # clôture de la bougie du creux 2
+                tconf = idx[p2] + B                               # clôture de la bougie du creux 2
                 if "tend" in var and not up_at(tconf): continue
                 m = (known >= t0) & (known <= tconf)
                 rmin = np.nanmin(r1v[m]) if m.any() else np.nan
@@ -343,48 +359,51 @@ def _coin(sym, days, decal=0, btc=None):
                                              else "pas de cassure" if q == -1 else "pas encore")
                 if f >= n:
                     live.append(dict(info, état="divergence confirmée : acheter à l'ouverture", prix=c[-1])); done = True; break
-                E = o[f]
+                ft = tb(f)                                        # la même ouverture, en bougies 15 min (suivi du trade)
+                E = To[ft]
                 S = _stop(E, l[p2], var)
                 exf = None
                 if var in EXITS:
                     a_ = EXITS[var][0]
                     if a_ == "sx":
                         exf = sortie(p1, p2, k0)
+                        if exf is not None: exf = (tb(exf[0]), exf[1])   # ouverture de la bougie de décision = bougie 15 min
                     else:                                         # 1re bougie qui ouvre NN h (ou plus) après l'achat
-                        exf = (int(idx.searchsorted(idx[f] + pd.Timedelta(hours=int(a_[1:])))), "limite de temps")
-                X = _trade(o, h, l, f, E, S, E * (1 + TRAIL[var]) if var in TRAIL else None, exf,
+                        exf = (int(Ti.searchsorted(Ti[ft] + pd.Timedelta(hours=int(a_[1:])))), "limite de temps")
+                X = _trade(To, Th, Tl, ft, E, S, E * (1 + TRAIL[var]) if var in TRAIL else None, exf,
                            TARGETS + BIG if var == "ch20" else TARGETS)
                 risk = -_net(S, E)                            # perte nette au stop, en %
                 r = dict(info, t=idx[f], E=E, S=S, risque=risk)
-                if var == "base": r["reb"], r["treb"] = rebond(f, E)
+                if var == "base": r["reb"], r["treb"] = rebond(ft, E)
                 for t, x in X.items():
                     k = _k(t)
                     # durée en heures, de l'ouverture de l'achat à la clôture de la bougie de sortie (heures réelles)
-                    r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = ((x[0], x[1], (idx[x[2]] - idx[f]).total_seconds() / 3600
+                    r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = ((x[0], x[1], (Ti[x[2]] - Ti[ft]).total_seconds() / 3600
                                                            + (0 if x[1] in ("sortie anticipée", "limite de temps") else 0.25)) if x
                                                           else (np.nan, "en cours", np.nan))
                     r[f"e{k}"] = r[f"r{k}"] / risk * 10            # € pour 10 € risqués
                     if x:
-                        r[f"z{k}"] = idx[x[2]]                     # heure (ouverture) de la bougie de sortie
+                        r[f"z{k}"] = Ti[x[2]]                     # heure (ouverture) de la bougie de sortie
                         # plus haut atteint AVANT la sortie : bougie de sortie exclue si c'est un stop (son haut peut venir après)
-                        hx = h[f:x[2] + 1] if x[1] == "objectif" or x[2] == f else h[f:x[2]]
+                        hx = Th[ft:x[2] + 1] if x[1] == "objectif" or x[2] == ft else Th[ft:x[2]]
                         r[f"x{k}"] = (hx.max() / E - 1) * 100
                 rows.append(r)
                 if any(x is None for x in X.values()):
                     live.append(dict(info, état="en cours", t=idx[f], E=E, S=S)); busy_until = n
                 else:
-                    busy_until = max(x[2] for x in X.values())
+                    # bougie de décision qui contient la dernière sortie (bougie 15 min) : pas de nouvel achat avant la suivante
+                    busy_until = int(idx.searchsorted(Ti[max(x[2] for x in X.values())], side="right")) - 1
                 done = True
                 break
             if not done and kend >= n:
                 mb = (known >= t0) & below
-                live.append(dict(crypto=sym, signal=t0, état="RSI 1 h < 30 : surveiller une divergence 15 min",
+                live.append(dict(crypto=sym, signal=t0, état=f"RSI 1 h < 30 : surveiller une divergence {tf} min",
                                  rsi1h_min=np.nanmin(r1v[known >= t0]), fin=t0 + pd.Timedelta(hours=48),
-                                 vol=hv[mb].max() / vb if vb > 0 else np.nan, var=var, tend=up_at(idx[-1] + pd.Timedelta(minutes=15))))
+                                 vol=hv[mb].max() / vb if vb > 0 else np.nan, var=var, tend=up_at(idx[-1] + B)))
     # RSI 1 h pour les schémas : sur chaque bougie 15 min, le dernier RSI 1 h CONNU (heure clôturée) à son ouverture
     r1k = pd.Series(r1v, index=known).reindex(idx, method="ffill").to_numpy()
     # ÉTAT ACTUEL (pour le scan en direct) : où en est la crypto dans la méthode, à la clôture de la dernière bougie 15 min
-    now = idx[-1] + pd.Timedelta(minutes=15)
+    now = idx[-1] + B
     # RSI 1 h de l'heure en cours (pas finie) : comme TradingView l'affiche en direct, à titre indicatif
     hc = H.c
     if idx[-1].floor("h") not in H.index:
@@ -400,7 +419,7 @@ def _coin(sym, days, decal=0, btc=None):
         st_ = {}
         # signaux encore valables (passage sous 30 il y a moins de 48 h) : comme dans le test, chacun garde ses creux 1 même si un
         # nouveau passage sous 30 arrive ensuite ; la divergence peut se finir après que le RSI 1 h est remonté au-dessus de 30
-        acts = [r_ for r_ in sid if n <= idx.searchsorted(known[r_]) + WIN]   # même fenêtre de 48 h (WIN bougies) que le test
+        acts = [r_ for r_ in sid if n <= idx.searchsorted(known[r_]) + win]   # même fenêtre de 48 h (WIN bougies) que le test
         rid = sid[-1] if len(sid) else -1
         t0 = known[rid] if rid >= 0 else None
         actif = bool(acts)
@@ -422,8 +441,8 @@ def _coin(sym, days, decal=0, btc=None):
                 # creux 1 encore utilisables (si la prochaine bougie est encore dans les 48 h) : même épisode, ≤ 4 h avant la
                 # prochaine bougie, RSI 15 min ≤ 50 depuis ; la divergence viendra d'une clôture sous le plus bas des clôtures
                 # depuis le creux 1 (et au plus +0,5 % du creux 1)
-                if n + 1 > k0 + WIN: continue
-                for j in range(max(k0, n - GAP[1]), n - 1):
+                if n + 1 > k0 + win: continue
+                for j in range(max(k0, n - gap[1]), n - 1):
                     if not (c1[j] and run15[j] == r_): continue
                     if r15[j + 1:].max() > RSI_ENTRE: continue
                     att.append((r15[j], j, min(c[j + 1:].min(), c[j] * (1 + TOL))))
@@ -441,11 +460,11 @@ def _coin(sym, days, decal=0, btc=None):
                                "pas encore atteint) : il n'aurait pas racheté" if ouvert else ""))
         elif actif and att:
             # plusieurs creux 1 possibles : chacun a ses conditions ; l'alarme prend le seuil de prix le plus haut
-            opts = sorted((dict(creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=idx[j] + pd.Timedelta(minutes=15 * GAP[1]))
+            opts = sorted((dict(creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=idx[j] + B * gap[1])
                            for r_, j, lim in att), key=lambda d: d["creux1"])
             txt = " ; ".join(f"creux 1 à {d['creux1'].tz_convert(TZ):%H:%M} (clôture {d['prix1']:.6g}, RSI 15 min {d['rsi1']:.0f}) → "
                              f"clôture SOUS {d['lim']:.6g} avec un RSI 15 min ≥ {d['rsi_min']:.0f}, avant la clôture de "
-                             f"{(d['avant'] + pd.Timedelta(minutes=15)).tz_convert(TZ):%H:%M}" for d in opts)
+                             f"{(d['avant'] + B).tz_convert(TZ):%H:%M}" for d in opts)
             st_.update(code=2, opts=opts, lim=max(d["lim"] for d in opts), rsi_min=min(d["rsi_min"] for d in opts),
                        avant=max(d["avant"] for d in opts),
                        état=f"🟡 {'creux 1 formé' if len(opts) == 1 else f'{len(opts)} creux 1 formés'} : divergence si une bougie 15 min "
@@ -458,7 +477,7 @@ def _coin(sym, days, decal=0, btc=None):
             st_.update(code=3, état=f"🟠 RSI 1 h sous 30 depuis le {t0.tz_convert(TZ):%d/%m %H:%M} : attendre un creux 15 min avec un RSI 15 min < 30 "
                                     f"(RSI 15 min actuel {r15[n - 1]:.0f}) · signal valable jusqu'au {fin.tz_convert(TZ):%d/%m %H:%M}")
         elif used:
-            st_.update(code=4, état=f"⚪ divergence déjà donnée pour ce signal (achat à {(used[-1] + pd.Timedelta(minutes=15)).tz_convert(TZ):%d/%m %H:%M}) : "
+            st_.update(code=4, état=f"⚪ divergence déjà donnée pour ce signal (achat à {(used[-1] + B).tz_convert(TZ):%d/%m %H:%M}) : "
                                     "un seul achat par signal, attendre un nouveau passage du RSI 1 h sous 30")
         elif sous30:
             st_.update(code=4, état=f"⚪ RSI 1 h toujours sous 30, mais signal de plus de 48 h (depuis le {t0.tz_convert(TZ):%d/%m %H:%M}) : "
@@ -526,8 +545,8 @@ def exit_time(r):
     return r.z2
 
 
-def run(syms, days=DAYS, progress=None, workers=6, decal=0):
-    """Renvoie (trades, à surveiller, cryptos sans données, historique en jours, schémas des perdants tirés au hasard)."""
+def run(syms, days=DAYS, progress=None, workers=6, decal=0, tf=15):
+    """tf : bougies de la divergence (15 ou 30 min). Renvoie (trades, à surveiller, cryptos sans données, historique en jours, schémas des perdants tirés au hasard)."""
     parts, live, miss, hist, done, dfs = [], [], [], {}, 0, {}
     miss += [f"{s} (pas tradée : BTC sert seulement de référence de marché)" if s == "BTC" else f"{s} (pas tradée)"
              for s in syms if s in NO_TRADE]
@@ -535,7 +554,7 @@ def run(syms, days=DAYS, progress=None, workers=6, decal=0):
     btc = _btc_ref(days, decal)
     if btc is None: miss.append("BTC (référence de marché indisponible : pas de contexte BTC)")
     with ThreadPoolExecutor(workers) as pool:
-        futs = [(s, pool.submit(_coin, s, days, decal, btc)) for s in syms]
+        futs = [(s, pool.submit(_coin, s, days, decal, btc, tf)) for s in syms]
         for s, fu in futs:
             try:
                 out = fu.result()
@@ -554,7 +573,7 @@ def run(syms, days=DAYS, progress=None, workers=6, decal=0):
     if len(T):
         mid = T.t.min() + (T.t.max() - T.t.min()) / 2
         T["période"] = np.where(T.t < mid, "A", "B")
-    # bougies 15 min autour des perdants tirés au hasard (pour les schémas) : du creux 1 − 4 h à la sortie + 2 h
+    # bougies (de la divergence) autour des perdants tirés au hasard (pour les schémas) : du creux 1 − 4 h à la sortie + 2 h
     ex = {}
     for i, r in enumerate(losers(T).itertuples(), 1):
         d = dfs[r.crypto]
@@ -591,7 +610,7 @@ def _tr(E, var):
 
 def _dur(hh):
     """Durée en heures → « 15 min », « 2 h », « 3 j 4 h »."""
-    if hh < 1: return f"{hh * 60:.0f} min"
+    if hh < 1: return f"{hh * 60:.0f}\u00a0min"     # espace insécable : pas confondu avec l'unité des bougies (report)
     if hh < 48: return f"{hh:.0f} h"
     return f"{hh // 24:.0f} j {hh % 24:.0f} h"
 
@@ -616,7 +635,16 @@ def short(rep):
     return head + "\n(résumé : variantes détaillées dans le texte complet)\n\n" + body.strip()
 
 
-def report(V, live, miss, hist):
+def report(V, live, miss, hist, tf=15):
+    """tf : unité des bougies de la divergence ; le texte est écrit pour 15 min et adapté pour 30 min."""
+    rep = _report(V, live, miss, hist)
+    if tf == 15: return rep
+    rep = rep.replace("creux 2 de 30 min à 4 h après", "creux 2 de 1 h à 4 h après")
+    rep = rep.replace("bougie d'achat - 15 min", f"bougie d'achat - {tf} min")
+    return rep.replace("15 min", f"{tf} min").replace("15 MIN", f"{tf} MIN")
+
+
+def _report(V, live, miss, hist):
     if not len(V): return "Aucun trade : pas de données ou pas de signal."
     T = V[V["var"] == "base"].copy()
     if not len(T): return "Aucun trade dans la version de base."
@@ -688,7 +716,7 @@ def report(V, live, miss, hist):
             L.append(f"   {flag} +{_p(t)} % (il faut {be(t, sp):.0f} %) : A {fa} · B {fb} · durée médiane {du:.0f} h")
             if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
     # stop suiveur
-    L += ["", "STOP SUIVEUR (stop −1 % au départ ; dès que le prix touche +0,5 %, le stop remonte à partir de la bougie 15 min suivante ; "
+    L += ["", "STOP SUIVEUR (stop −1 % au départ ; dès que le prix touche +0,5 %, le stop remonte à partir de la bougie suivante (suivi en quart d'heure) ; "
               "€ par trade pour 10 € risqués, frais compris ; il faut ≈ " + ", ".join(f"{be(t, TRAIL0):.0f} % avec +{_p(t)} %" for t in TARGETS)
               + " si aucun stop n'est remonté)"]
     for var in TRAIL:
