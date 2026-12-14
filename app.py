@@ -191,7 +191,8 @@ with tab7:
                 box.markdown(" · ".join(f"{x.crypto} {x.rsi1h:.0f}" for x in G.itertuples()) + "  \n(crypto puis RSI 1 h)")
                 continue
             for x in G.itertuples():
-                tnd = "au-dessus de sa moyenne 200 j" if x.tend else "sous sa moyenne 200 j"
+                tnd = ("moins de 200 j d'historique" if x.tend is None or x.tend != x.tend else
+                       "au-dessus de sa moyenne 200 j" if x.tend else "sous sa moyenne 200 j")
                 box.markdown(f"**{x.crypto}** · prix {x.prix:.6g} · RSI 1 h {x.rsi1h:.1f} (en cours {x.rsi1h_live:.1f}) · "
                              f"RSI 15 min {x.rsi15:.0f} · {tnd}  \n{x.état}")
                 if code_ == 1:

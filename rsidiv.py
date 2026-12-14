@@ -179,10 +179,12 @@ def _coin(sym, days, decal=0):
         dd = None
     if dd is not None and len(dd):
         dd = dd[~dd.index.duplicated()]
-        upd = (dd.close > dd.close.rolling(200).mean()).to_numpy()
+        sma = dd.close.rolling(200).mean()
+        upd = (dd.close > sma).to_numpy()
         kd = dd.index + pd.Timedelta(days=1)
+        sma_ok = bool(np.isfinite(sma.iat[-1]))           # scan : moyenne 200 j connue (sinon moins de 200 jours d'historique)
     else:
-        upd, kd = np.zeros(0, bool), pd.DatetimeIndex([], tz="UTC")
+        upd, kd, sma_ok = np.zeros(0, bool), pd.DatetimeIndex([], tz="UTC"), False
 
     def up_at(t):
         j = kd.searchsorted(t, side="right") - 1
@@ -254,7 +256,7 @@ def _coin(sym, days, decal=0):
         hc = pd.concat([hc, pd.Series([c[-1]], index=[idx[-1].floor("h")])])
     r1_live = rsi(hc).iat[-1]
     stt = dict(crypto=sym, maj=now, prix=c[-1], rsi15=r15[-1], rsi1h=r1v[-1], rsi1h_t=known[-1], rsi1h_live=r1_live,
-               tend=up_at(now))
+               tend=up_at(now) if sma_ok else None)
     # signaux encore valables (passage sous 30 il y a moins de 48 h) : comme dans le test, chacun garde ses creux 1 même si un
     # nouveau passage sous 30 arrive ensuite ; la divergence peut se finir après que le RSI 1 h est remonté au-dessus de 30
     acts = [r_ for r_ in sid if n <= idx.searchsorted(known[r_]) + WIN]   # même fenêtre de 48 h (WIN bougies) que le test
@@ -262,25 +264,40 @@ def _coin(sym, days, decal=0):
     t0 = known[rid] if rid >= 0 else None
     actif = bool(acts)
     sous30 = run15[n - 1] >= 0
-    att, p1 = [], -1
+    att, p1, used, used_r = [], -1, [], []
+    done_sig = {r["signal"]: r["creux2"] for r in rows if r["var"] == "base"}     # signal -> creux 2 de l'achat du test
+    # trade du test encore ouvert (un des objectifs pas encore atteint, ni le stop) : le test ne rachète pas tant qu'il est ouvert
+    ouvert = [r for r in rows if r["var"] == "base" and any(r.get(f"m{_k(t)}") == "en cours" for t in TARGETS)]
     if actif:
         fin = t0 + pd.Timedelta(hours=48)
         stt.update(signal=t0, fin=fin)
-        for r_ in acts:
+        for r_ in acts:                                          # du plus ancien au plus récent, comme le test
             k0 = idx.searchsorted(known[r_])
+            # comme dans le test, un signal ne donne qu'UN achat : s'il a déjà donné un achat (version de base), il est consommé
+            if known[r_] in done_sig:
+                used.append(done_sig[known[r_]]); used_r.append(r_); continue
             q = div_at(n - 1, k0, r_)
-            if q >= 0 and (p1 < 0 or r15[q] < r15[p1]): p1 = q     # comme le test : le creux 1 au RSI le plus bas
-            # creux 1 encore utilisables : même épisode, ≤ 4 h avant la prochaine bougie, RSI 15 min ≤ 50 depuis ; la
-            # divergence viendra d'une clôture sous le plus bas des clôtures depuis le creux 1 (et au plus +0,5 % du creux 1)
+            if q >= 0 and p1 < 0: p1 = q
+            # creux 1 encore utilisables (si la prochaine bougie est encore dans les 48 h) : même épisode, ≤ 4 h avant la
+            # prochaine bougie, RSI 15 min ≤ 50 depuis ; la divergence viendra d'une clôture sous le plus bas des clôtures
+            # depuis le creux 1 (et au plus +0,5 % du creux 1)
+            if n + 1 > k0 + WIN: continue
             for j in range(max(k0, n - GAP[1]), n - 1):
                 if not (c1[j] and run15[j] == r_): continue
                 if r15[j + 1:].max() > RSI_ENTRE: continue
                 att.append((r15[j], j, min(c[j + 1:].min(), c[j] * (1 + TOL))))
+        free = [r_ for r_ in acts if r_ not in used_r]
+        actif = bool(free)                                       # reste-t-il un signal pas encore consommé ?
+        if free:                                                 # le signal affiché : le plus récent pas encore consommé
+            t0 = known[free[-1]]; fin = t0 + pd.Timedelta(hours=48); stt.update(signal=t0, fin=fin)
+        sous30 = sous30 and run15[n - 1] in free                 # creux 1 possible seulement dans un signal pas consommé
     if actif and p1 >= 0:
         stt.update(code=1, creux1=idx[p1], prix1=c[p1], rsi1=r15[p1], creux2=idx[n - 1], prix2=c[n - 1], rsi2=r15[n - 1], bas2=l[n - 1],
                    état=f"🟢 DIVERGENCE CONFIRMÉE : acheter maintenant (ouverture de la bougie de {now.tz_convert(TZ):%H:%M}) · "
                         f"creux 1 {idx[p1].tz_convert(TZ):%H:%M} clôture {c[p1]:.6g} (RSI 15 min {r15[p1]:.0f}) → "
-                        f"creux 2 {idx[n - 1].tz_convert(TZ):%H:%M} clôture {c[n - 1]:.6g} (RSI 15 min {r15[n - 1]:.0f})")
+                        f"creux 2 {idx[n - 1].tz_convert(TZ):%H:%M} clôture {c[n - 1]:.6g} (RSI 15 min {r15[n - 1]:.0f})"
+                        + (f" · ⚠️ le test était encore en position (achat du {ouvert[-1]['t'].tz_convert(TZ):%d/%m %H:%M}, un objectif "
+                           "pas encore atteint) : il n'aurait pas racheté" if ouvert else ""))
     elif actif and att:
         # plusieurs creux 1 possibles : chacun a ses conditions ; l'alarme prend le seuil de prix le plus haut
         opts = sorted((dict(creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=idx[j] + pd.Timedelta(minutes=15 * GAP[1]))
@@ -299,6 +316,9 @@ def _coin(sym, days, decal=0):
     elif actif and sous30:
         stt.update(code=3, état=f"🟠 RSI 1 h sous 30 depuis le {t0.tz_convert(TZ):%d/%m %H:%M} : attendre un creux 15 min avec un RSI 15 min < 30 "
                                 f"(RSI 15 min actuel {r15[n - 1]:.0f}) · signal valable jusqu'au {fin.tz_convert(TZ):%d/%m %H:%M}")
+    elif used:
+        stt.update(code=4, état=f"⚪ divergence déjà donnée pour ce signal (achat à {(used[-1] + pd.Timedelta(minutes=15)).tz_convert(TZ):%d/%m %H:%M}) : "
+                                "un seul achat par signal, attendre un nouveau passage du RSI 1 h sous 30")
     elif sous30:
         stt.update(code=4, état=f"⚪ RSI 1 h toujours sous 30, mais signal de plus de 48 h (depuis le {t0.tz_convert(TZ):%d/%m %H:%M}) : "
                                 "attendre que le RSI 1 h repasse au-dessus de 30 puis un nouveau passage sous 30")
