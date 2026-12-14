@@ -521,7 +521,7 @@ def report(V, live, miss, hist):
     col = f"r{_k(best)}"
     # variantes : comparées en € pour 10 € risqués (le stop « creux » est plus court, donc la position plus grosse)
     L += ["", "VARIANTES (€ gagnés ou perdus par trade pour 10 € risqués, frais compris ; ✅ = positif sur A et B, ⭐ = B positif même au bas de la marge)"]
-    bv, bvt, bvm = None, best, -1e9
+    bv, bvt, bvm, bvf, tests = None, best, -1e9, "", {}
     for var, lab in VARS.items():
         if var in SFIX or var in TRAIL or var in DT: continue
         X = V[V["var"] == var]
@@ -533,10 +533,11 @@ def report(V, live, miss, hist):
             A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
             ok = A["n"] >= MIN_N and B["n"] >= MIN_N
             flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            tests[var, t] = flag
             fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants, {A['n']})" if A["n"] else "pas de trade"
             fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
             L.append(f"   {flag} +{k} % : A {fa} · B {fb}")
-            if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]   # seulement si B confirme
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag   # seulement si B confirme
     nt = V[V["var"] == "base"].groupby("crypto").tend.any()
     if (~nt).any(): L.append("   (jamais au-dessus de la moyenne 200 j pendant les signaux, ou moins de 200 j d'historique : " + ", ".join(nt[~nt].index) + ")")
     # objectifs courts : stops fixes −2 / −3 / −4 / −5 %, toutes tendances
@@ -552,11 +553,12 @@ def report(V, live, miss, hist):
             A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
             ok = A["n"] >= MIN_N and B["n"] >= MIN_N
             flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            tests[var, t] = flag
             fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants)" if A["n"] else "pas de trade"
             fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
             du = X[f"d{k}"].median()
             L.append(f"   {flag} +{_p(t)} % (il faut {be(t, sp):.0f} %) : A {fa} · B {fb} · durée médiane {du:.0f} h")
-            if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
     # stop suiveur
     L += ["", "STOP SUIVEUR (stop −1 % au départ ; dès que le prix touche +0,5 %, le stop remonte à partir de la bougie 15 min suivante ; "
               "€ par trade pour 10 € risqués, frais compris ; il faut ≈ " + ", ".join(f"{be(t, TRAIL0):.0f} % avec +{_p(t)} %" for t in TARGETS)
@@ -570,12 +572,13 @@ def report(V, live, miss, hist):
             A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
             ok = A["n"] >= MIN_N and B["n"] >= MIN_N
             flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            tests[var, t] = flag
             fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants)" if A["n"] else "pas de trade"
             fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
             mot = X[f"m{k}"].value_counts(normalize=True) * 100
             L.append(f"   {flag} +{_p(t)} % : A {fa} · B {fb} · sorties : objectif {mot.get('objectif', 0):.0f} %, "
                      f"stop remonté {mot.get('stop suiveur', 0):.0f} %, stop −1 % {mot.get('stop', 0):.0f} % · durée médiane {X[f'd{k}'].median():.0f} h")
-            if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
     # cassure de la droite de tendance baissière du RSI 15 min
     L += ["", "CASSURE DE LA DROITE DE TENDANCE BAISSIÈRE DU RSI 15 MIN (stop −5 %, toutes tendances ; € par trade pour 10 € risqués, "
               "frais compris). Droite = 2 sommets du RSI 15 min, le 2e plus bas : « 2 derniers sommets » = plus haut RSI des 4 h avant le "
@@ -591,10 +594,11 @@ def report(V, live, miss, hist):
             A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
             ok = A["n"] >= MIN_N and B["n"] >= MIN_N
             flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            tests[var, t] = flag
             fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants)" if A["n"] else "pas de trade"
             fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
             L.append(f"   {flag} +{_p(t)} % (il faut {be(t):.0f} %) : A {fa} · B {fb} · durée médiane {X[f'd{k}'].median():.0f} h")
-            if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
     if "cas1" in T:
         L += ["", "LES DIVERGENCES QUI NE CASSENT PAS LA DROITE FINISSENT-ELLES AU STOP ? (version de base : achat au creux 2, stop −5 % ; "
                   "« cassure » = le RSI 15 min clôture au-dessus de la droite dans les 4 h, avant que le prix clôture sous le creux 2 ; "
@@ -607,7 +611,12 @@ def report(V, live, miss, hist):
                 fin_ = X["m2"].isin(["stop", "objectif"])
                 st = (X["m2"] == "stop").sum() / fin_.sum() * 100 if fin_.any() else np.nan
                 L.append(f"   • {z} : {len(X)} trade{'s' if len(X) > 1 else ''}, {st:.0f} % finis au stop · " + _grp("", "résultat", X, "r2"))
-    if bv: L.append(f"→ Retenue (positive sur A et B, la meilleure sur A) : {VARS[bv]}, objectif +{_p(bvt)} %.")
+    if bv:
+        L.append(f"→ Retenue (positive sur A et B, la meilleure sur A) : {VARS[bv]}, objectif +{_p(bvt)} %.")
+        nc, nok = len(tests), sum(v != "•" for v in tests.values())   # combinaisons distinctes (variante, objectif)
+        if bvf != "⭐":
+            L.append(f"   ⚠️ {nc} combinaisons testées sur les mêmes signaux, {nok} positive{'s' if nok > 1 else ''} sur A et B : un ✅ isolé "
+                     "peut sortir par hasard. Pas fiable tant qu'elle n'est pas ⭐ ou positive aussi sur la période de contrôle.")
     else: L.append("→ Aucune variante n'est positive à la fois sur A et sur B : ne pas trader ce signal.")
     L += ["", f"PLUS LE RSI 1 H EST BAS, MIEUX C'EST ? (objectif +{best * 100:.0f} %, choisi sur A)"]
     T["_z"] = pd.cut(T.rsi1h_min, [-1, 20, 25, 30], labels=["RSI 1 h ≤ 20", "20 à 25", "25 à 30"])
