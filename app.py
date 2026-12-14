@@ -784,10 +784,11 @@ with tab6:
                "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, un stop suiveur (−1 %, remonté dès +0,5 %), l'achat à la cassure de la droite de tendance baissière du RSI 15 min (stop −5 % ou −3 %), "
                "la vente si la divergence échoue ou au bout de 12 / 24 / 48 h, et le contexte BTC (BTC et ETH ne sont pas tradées). "
                "1 an de bougies 15 min (les 12 derniers mois, ou les 12 d'avant en contrôle), 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes pour 15 cryptos, 10 à 20 minutes pour le top 100, 20 à 40 minutes pour le top 200.")
-    rd_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "Ma liste"], index=1,
+    rd_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "201 à 300", "Ma liste"], index=1,
                        horizontal=True, key="rd_mode",
                        help="Plus de cryptos = plus de petites cryptos, qui chutent et rebondissent plus fort. Top 200 : 20 à 40 minutes, "
-                            "top 300 : jusqu'à 1 heure. Garde l'écran allumé pendant le test.")
+                            "top 300 : jusqu'à 1 heure. « 201 à 300 » : seulement les cryptos que le top 200 n'a pas vues (pour confirmer une règle). "
+                            "Garde l'écran allumé pendant le test.")
     rd_list = st.text_input("Ma liste", value=rsidiv.DEFAULT, key="rd_list") if rd_mode == "Ma liste" else None
     rd_per = st.radio("Période", ["12 derniers mois", "12 mois d'avant (contrôle)"], horizontal=True, key="rd_per",
                       help="Contrôle : les 12 mois qui précèdent. Si tu as choisi tes cryptos d'après les résultats des 12 derniers mois, "
@@ -796,10 +797,13 @@ with tab6:
         bar = st.progress(0.0, text="Lecture des bougies 15 min…")
         try:
             dec_ = 365 if rd_per.startswith("12 mois d'avant") else 0
-            syms_ = rsidiv.top(int(rd_mode.split()[1]))[0] if rd_list is None else data.parse_list(rd_list)
+            if rd_list is not None: syms_ = data.parse_list(rd_list)
+            elif rd_mode == "201 à 300": syms_ = rsidiv.top(300)[0][200:]
+            else: syms_ = rsidiv.top(int(rd_mode.split()[1]))[0]
             T_, live_, miss_, hist_, ex_ = rsidiv.run(syms_, decal=dec_,
                                                       progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
-            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION, decal=dec_)
+            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION, decal=dec_,
+                                           univ=rd_mode if rd_list is None else "ma liste")
         except Exception as e:
             st.error(str(e)); st.session_state.res_rd = None
         bar.empty()
@@ -807,7 +811,8 @@ with tab6:
     if RDs and RDs.get("v") != rsidiv.VERSION:
         st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
     elif RDs:
-        rep_ = (("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if RDs.get("decal") else "")
+        rep_ = ((f"Cryptos : {RDs['univ']}\n" if RDs.get("univ") else "")
+                + ("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if RDs.get("decal") else "")
                 + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]))
         with st.expander("📋 Résumé à copier (verdict, contexte BTC, volume) : court, pour le téléphone", expanded=True):
             st.code(rsidiv.short(rep_), language=None)

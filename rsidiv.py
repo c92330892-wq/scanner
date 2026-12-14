@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 18
+VERSION = 19
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -71,6 +71,11 @@ VARS.update({k: f"{_DTL[a]}, {_DTL[b]}, stop −{sp * 100:.0f} %" for k, (a, b, 
 EXITS = {f"{k}-{sp * 100:.0f}": (k, sp) for sp in (0.05, 0.03) for k in ("sx", "t12", "t24", "t48")}
 VARS.update({k: ("sortie si la divergence échoue" if a == "sx" else f"limite de temps {a[1:]} h") + f", stop −{sp * 100:.0f} %"
              for k, (a, sp) in EXITS.items()})
+# grosse chute avant le signal (règle définie APRÈS avoir vu le top 200 du 14/12/26 : à confirmer sur la période de
+# contrôle et sur les cryptos 201 à 300, jamais sur les données qui l'ont fait naître) ; objectifs plus grands en plus
+CHUTE = 20
+BIG = (0.08, 0.10)
+VARS["ch20"] = f"chute d'au moins {CHUTE} % en 24 h avant le creux 2, stop −5 %"
 NO_TRADE = ("BTC", "ETH")      # pas tradées (choix du trader) ; BTC sert seulement de référence de marché
 TOP_TEST = 200
 DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, XRP, LTC, LINK, QNT"
@@ -99,7 +104,7 @@ def _stop(E, p2, var):
     return min(max(p2 * (1 - MARGE), E * (1 - STOP)), E * (1 - STOP_MIN))
 
 
-def _trade(o, h, l, f, E, S=None, S1=None, ex=None):
+def _trade(o, h, l, f, E, S=None, S1=None, ex=None, tg=TARGETS):
     """Pour chaque objectif : (résultat net %, motif, bougie de sortie), ou None si ni objectif ni stop touché (en cours).
     Achat à l'ouverture E de la bougie f, sans limite de temps.
     S1 (stop suiveur) : dès qu'une bougie touche E × (1 + TRIG), le stop passe à S1 à partir de la bougie SUIVANTE
@@ -118,7 +123,7 @@ def _trade(o, h, l, f, E, S=None, S1=None, ex=None):
             else: js = -1
     xr = ex[0] - f if ex is not None and ex[0] < len(o) else -1      # sortie forcée (relative), -1 = pas (encore) connue
     out = {}
-    for t in TARGETS:
+    for t in tg:
         T = E * (1 + t)
         jt = np.flatnonzero(hh >= T)
         jt = jt[0] if len(jt) else -1
@@ -313,6 +318,7 @@ def _coin(sym, days, decal=0, btc=None):
                 if p1 < 0: continue
                 f = p2 + 1                                        # achat à l'ouverture qui suit la clôture du creux 2
                 cb = None
+                if var == "ch20" and not chute(p2)[0] <= -CHUTE: continue   # seulement après une grosse chute (connue au creux 2)
                 if var in DT:                                     # attendre la cassure de la droite du RSI 15 min
                     cb = cassure(p1, p2, k0, *DT[var][:2])
                     if cb is None or cb < 0: continue
@@ -345,7 +351,8 @@ def _coin(sym, days, decal=0, btc=None):
                         exf = sortie(p1, p2, k0)
                     else:                                         # 1re bougie qui ouvre NN h (ou plus) après l'achat
                         exf = (int(idx.searchsorted(idx[f] + pd.Timedelta(hours=int(a_[1:])))), "limite de temps")
-                X = _trade(o, h, l, f, E, S, E * (1 + TRAIL[var]) if var in TRAIL else None, exf)
+                X = _trade(o, h, l, f, E, S, E * (1 + TRAIL[var]) if var in TRAIL else None, exf,
+                           TARGETS + BIG if var == "ch20" else TARGETS)
                 risk = -_net(S, E)                            # perte nette au stop, en %
                 r = dict(info, t=idx[f], E=E, S=S, risque=risk)
                 if var == "base": r["reb"], r["treb"] = rebond(f, E)
@@ -585,7 +592,7 @@ def _vx(v):
 def short(rep):
     """Résumé court à copier depuis un téléphone : l'en-tête, puis le bilan de la cassure, le verdict, le contexte BTC,
     le volume et la profondeur du RSI (sans les longues listes de variantes, de cryptos ni d'exemples)."""
-    head = rep.split("\n")[0]
+    head = "\n".join(x for x in rep.split("\n")[:3] if x.startswith(("Cryptos :", "🔁", "📉")))
     i = rep.find("LES DIVERGENCES QUI NE CASSENT PAS")
     if i < 0: i = rep.find("→ ")
     j = rep.find("\nPAR CRYPTO")
@@ -629,7 +636,7 @@ def report(V, live, miss, hist):
     L += ["", "VARIANTES (€ gagnés ou perdus par trade pour 10 € risqués, frais compris ; ✅ = positif sur A et B, ⭐ = B positif même au bas de la marge)"]
     bv, bvt, bvm, bvf, tests = None, best, -1e9, "", {}
     for var, lab in VARS.items():
-        if var in SFIX or var in TRAIL or var in DT or var in EXITS: continue
+        if var in SFIX or var in TRAIL or var in DT or var in EXITS or var == "ch20": continue
         X = V[V["var"] == var]
         if not len(X): L.append(f"• {lab} : aucun trade"); continue
         rk = X.risque.median()
@@ -774,12 +781,32 @@ def report(V, live, miss, hist):
             fl = "✅ " if ok_("e2") or ok_("e5") else "• "
             rb = X.reb.dropna()
             pr = " · ".join(f"+{p_} % atteint {(rb >= p_).mean() * 100:.0f} %" for p_ in (2, 3, 5, 10)) if len(rb) else "–"
-            L.append(f"{fl}{z} ({len(X)} trade{'s' if len(X) > 1 else ''}, chute en {_dur(X.dchute.median())} en médiane, "
+            pl = (X.dchute >= 23.5).mean() * 100                  # plus haut au tout début de la fenêtre : la baisse durait déjà
+            L.append(f"{fl}{z} ({len(X)} trade{'s' if len(X) > 1 else ''}, plus haut des 24 h atteint {_dur(X.dchute.median())} avant "
+                     f"en médiane, et {pl:.0f} % des fois au début des 24 h = baisse déjà en cours avant, "
                      f"{', '.join(sorted(X.crypto.value_counts().index[:5]))}{'…' if X.crypto.nunique() > 5 else ''})")
             L.append("   " + _grp("", "objectif +2 %", X, "e2", "€").strip())
             L.append("   " + _grp("", "objectif +5 %", X, "e5", "€").strip())
             if len(rb):
                 L.append(f"   remonte avant le stop : médiane +{rb.median():.1f} % (atteint en {_dur(X.treb.median())}) · {pr}")
+        X = V[V["var"] == "ch20"]
+        L += ["", f"→ RÈGLE À CONFIRMER : achat au creux 2 seulement après une chute d'au moins {CHUTE} % en 24 h (stop −5 %, € pour "
+                  "10 € risqués). Définie après avoir vu le top 200 des 12 derniers mois : ne la juge QUE sur la période de contrôle ou "
+                  "sur les cryptos 201 à 300."]
+        if len(X):
+            for t in TARGETS + BIG:
+                k = _k(t)
+                if f"e{k}" not in X: continue
+                A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
+                ok = A["n"] >= MIN_N and B["n"] >= MIN_N
+                flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+                fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants, {A['n']})" if A["n"] else "pas de trade"
+                fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
+                g = _agg(X, f"e{k}")
+                L.append(f"   {flag} +{_p(t)} % (il faut {be(t):.0f} %) : tout {g['m']:+.2f} ± {g['marge']:.2f} € ({g['n']} trades, "
+                         f"{g['win']:.0f} % gagnants) · A {fa} · B {fb} · durée médiane {_dur(X[f'd{k}'].median())}")
+        else:
+            L.append("   aucun trade")
     if "vs_btc" in T and T.vs_btc.notna().any():
         L += ["", f"CONTEXTE BTC à la clôture du creux 2 (objectif +{best * 100:.0f} %, version de base) : variation 24 h de la crypto "
                   "moins celle de BTC, et RSI 1 h de BTC"]
