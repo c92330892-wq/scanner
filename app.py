@@ -159,13 +159,18 @@ with tab7:
                "un RSI 15 min < 30 (plus basse que les 3 d'avant, la suivante pas plus basse). 3) Creux 2 de 30 min à 4 h après : clôture "
                "la plus basse depuis le creux 1, au plus +0,5 % au-dessus, RSI 15 min au moins 3 points plus haut, sans RSI 15 min > 50 "
                "entre les deux. 4) Achat à la clôture du creux 2, dans les 48 h après le signal 1 h. Heure de Paris.")
-    st.warning("⚠️ Sur les 12 derniers mois (13 cryptos), ce signal n'a pas gagné après frais : stop −5 % et objectif +2 % → 71 % de "
-               "gagnants pour 74 % nécessaires. Il n'est pas encore validé (test de la période de contrôle, onglet 💼 Stratégies). "
-               "En attendant : petites mises ou papier.")
+    st.info(f"🔥 **Règle grosse chute** (la seule qui a tenu sur 3 tests jamais vus : top 300, 2 périodes de 12 mois) : le signal "
+            f"ci-dessus, ET à la clôture du creux 2 le prix est au moins {rsidiv.CHUTE} % sous son plus haut des 24 h. Achat au marché, "
+            "stop −5 % (alarme TradingView puis vente au marché), **moitié vendue à +5 %, moitié à +10 %** (ordres limites). "
+            "Environ +2 € pour 10 € risqués en moyenne dans les tests, mais fragile : **papier d'abord** (2 à 4 semaines), "
+            "1 ou 2 positions à la fois au plus (un crash allume souvent 10 cryptos d'un coup : c'est un seul pari), et seulement "
+            "des cryptos disponibles sur ta plateforme.")
+    st.caption("⚠️ Sans grosse chute, le même signal perd après frais (testé sur 300 cryptos et 2 ans) : les autres lignes sont là "
+               "pour information.")
     rs_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_N} (capitalisation, sans BTC ni ETH)", "Ma liste"], horizontal=True, key="rs_mode")
     rs_list = st.text_input("Ma liste", value=rsidiv.SCAN_DEFAULT, key="rs_list") if rs_mode == "Ma liste" else None
     if st.button("📡 Scanner maintenant", key="rs_go", width="stretch"):
-        bar = st.progress(0.0, "Liste des cryptos…")
+        bar = st.progress(0.0, "Liste des cryptos…" + (f" (top {rsidiv.TOP_N} : 2 à 4 minutes)" if rs_list is None else ""))
         try:
             if rs_list is None:
                 syms_, src_ = rsidiv.top()
@@ -183,6 +188,25 @@ with tab7:
         S_ = RS["S"]
         st.caption(f"{len(S_)} cryptos scannées sur {RS.get('n', len(S_))} ({RS.get('src', '')}) · dernière bougie 15 min clôturée à "
                    f"{S_.maj.max().tz_convert(rsidiv.TZ):%d/%m %H:%M} · relance le scan pour mettre à jour.")
+        c20_ = S_.get("code20", pd.Series(9, index=S_.index))
+        F_ = S_[(c20_ == 1) | ((c20_ <= 3) & (S_.get("chute", pd.Series(np.nan, index=S_.index)) <= -rsidiv.CHUTE))]
+        F_ = F_.assign(code=F_.code20, état=F_["état20"], lim=F_.lim20, rsi_min=F_.rsi_min20).sort_values("code") if len(F_) else F_
+        with st.container(border=True):
+            st.markdown(f"**🔥 Règle grosse chute ({len(F_)})**")
+            if not len(F_):
+                st.caption(f"Aucune crypto en signal avec une chute d'au moins {rsidiv.CHUTE} % en 24 h pour l'instant.")
+            for x in F_.itertuples():
+                seuil = getattr(x, "haut24", np.nan) * (1 - rsidiv.CHUTE / 100)
+                if x.code == 1:
+                    st.markdown(f"🟢 **{x.crypto}** : acheter maintenant ≈ **{x.prix:.6g}** (chute 24 h {x.chute:+.0f} %) · stop −5 % = "
+                                f"**{x.prix * 0.95:.6g}** · vendre la moitié à +5 % = **{x.prix * 1.05:.6g}** et l'autre moitié à "
+                                f"+10 % = **{x.prix * 1.10:.6g}**  \n{x.état}")
+                elif x.code == 2:
+                    st.markdown(f"🟡 **{x.crypto}** (chute 24 h {x.chute:+.0f} %) : creux 1 formé. Alarme TradingView 15 min : clôture sous "
+                                f"**{np.nanmin([x.lim, seuil]):.6g}** (sous {x.lim:.6g} pour la divergence et sous ≈ {seuil:.6g} pour garder "
+                                f"−{rsidiv.CHUTE} % depuis le plus haut des 24 h), puis vérifier le RSI 15 min (≥ {x.rsi_min:.0f} au minimum)  \n{x.état}")
+                else:
+                    st.markdown(f"🟠 **{x.crypto}** (chute 24 h {x.chute:+.0f} %) : RSI 1 h sous 30, attendre la divergence 15 min  \n{x.état}")
         titres = {1: "🟢 À acheter maintenant", 2: "🟡 Creux 1 formé : attendre le creux 2", 3: "🟠 RSI 1 h sous 30 : attendre le creux 1",
                   4: "⚪ Proches du signal", 5: "Rien à signaler"}
         for code_, G in S_.groupby("code", sort=True):
@@ -197,10 +221,6 @@ with tab7:
                 fire = ch_ == ch_ and ch_ <= -rsidiv.CHUTE
                 box.markdown(f"**{x.crypto}** · prix {x.prix:.6g} · RSI 1 h {x.rsi1h:.1f} (en cours {x.rsi1h_live:.1f}) · "
                              f"RSI 15 min {x.rsi15:.0f} · {tnd} · chute 24 h {ch_:+.0f} %{' 🔥' if fire else ''}  \n{x.état}")
-                if fire and code_ in (1, 2):
-                    box.markdown(f"🔥 Grosse chute (≥ {rsidiv.CHUTE} % en 24 h) : règle à l'essai, **papier seulement** · stop −5 %, "
-                                 (f"objectif +5 % = {x.prix * 1.05:.6g}" if code_ == 1 else "objectif +5 % au-dessus du prix d'achat")
-                                 + " (ou +8 / +10 %, à confirmer)")
                 if code_ == 1:
                     box.markdown(f"➜ Achat ≈ **{x.prix:.6g}** · stop −5 % = **{x.prix * 0.95:.6g}** (alarme TradingView puis vente au marché) · "
                                  f"objectif +1 % = {x.prix * 1.01:.6g} · +2 % = **{x.prix * 1.02:.6g}** (ordre limite)")

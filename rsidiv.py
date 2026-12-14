@@ -41,7 +41,7 @@ TOL = 0.005           # creux 2 : clôture au plus 0,5 % au-dessus de celle du c
 RSI_ENTRE = 50        # entre les deux creux, le RSI 15 min ne dépasse pas 50
 PROCHE = 35           # scan : RSI 1 h jusqu'à 35 = « proche » du signal
 SCAN_DEFAULT = "QNT, LINK, ARB, PLUME, TAO, AVAX, AERO"
-TOP_N = 200                 # scan : top 200 par capitalisation
+TOP_N = 300                 # scan : top 300 par capitalisation (l'univers où la règle grosse chute a été vérifiée)
 RSI_ECART = 3         # RSI 15 min au creux 2 : au moins 3 points au-dessus de celui du creux 1
 RSI_C1 = 30           # RSI 15 min au creux 1 : en survente
 MIN_N = 30
@@ -392,82 +392,95 @@ def _coin(sym, days, decal=0, btc=None):
     r1_live = rsi(hc).iat[-1]
     stt = dict(crypto=sym, maj=now, prix=c[-1], rsi15=r15[-1], rsi1h=r1v[-1], rsi1h_t=known[-1], rsi1h_live=r1_live,
                tend=up_at(now) if sma_ok else None)
-    # signaux encore valables (passage sous 30 il y a moins de 48 h) : comme dans le test, chacun garde ses creux 1 même si un
-    # nouveau passage sous 30 arrive ensuite ; la divergence peut se finir après que le RSI 1 h est remonté au-dessus de 30
-    acts = [r_ for r_ in sid if n <= idx.searchsorted(known[r_]) + WIN]   # même fenêtre de 48 h (WIN bougies) que le test
-    rid = sid[-1] if len(sid) else -1
-    t0 = known[rid] if rid >= 0 else None
-    actif = bool(acts)
-    sous30 = run15[n - 1] >= 0
-    att, p1, used, used_r = [], -1, [], []
-    done_sig = {r["signal"]: r["creux2"] for r in rows if r["var"] == "base"}     # signal -> creux 2 de l'achat du test
-    # trade du test encore ouvert (un des objectifs pas encore atteint, ni le stop) : le test ne rachète pas tant qu'il est ouvert
-    ouvert = [r for r in rows if r["var"] == "base" and any(r.get(f"m{_k(t)}") == "en cours" for t in TARGETS)]
-    if actif:
-        fin = t0 + pd.Timedelta(hours=48)
-        stt.update(signal=t0, fin=fin)
-        for r_ in acts:                                          # du plus ancien au plus récent, comme le test
-            k0 = idx.searchsorted(known[r_])
-            # comme dans le test, un signal ne donne qu'UN achat : s'il a déjà donné un achat (version de base), il est consommé
-            if known[r_] in done_sig:
-                used.append(done_sig[known[r_]]); used_r.append(r_); continue
-            q = div_at(n - 1, k0, r_)
-            if q >= 0 and p1 < 0: p1 = q
-            # creux 1 encore utilisables (si la prochaine bougie est encore dans les 48 h) : même épisode, ≤ 4 h avant la
-            # prochaine bougie, RSI 15 min ≤ 50 depuis ; la divergence viendra d'une clôture sous le plus bas des clôtures
-            # depuis le creux 1 (et au plus +0,5 % du creux 1)
-            if n + 1 > k0 + WIN: continue
-            for j in range(max(k0, n - GAP[1]), n - 1):
-                if not (c1[j] and run15[j] == r_): continue
-                if r15[j + 1:].max() > RSI_ENTRE: continue
-                att.append((r15[j], j, min(c[j + 1:].min(), c[j] * (1 + TOL))))
-        free = [r_ for r_ in acts if r_ not in used_r]
-        actif = bool(free)                                       # reste-t-il un signal pas encore consommé ?
-        if free:                                                 # le signal affiché : le plus récent pas encore consommé
-            t0 = known[free[-1]]; fin = t0 + pd.Timedelta(hours=48); stt.update(signal=t0, fin=fin)
-        sous30 = sous30 and run15[n - 1] in free                 # creux 1 possible seulement dans un signal pas consommé
-    if actif and p1 >= 0:
-        stt.update(code=1, creux1=idx[p1], prix1=c[p1], rsi1=r15[p1], creux2=idx[n - 1], prix2=c[n - 1], rsi2=r15[n - 1], bas2=l[n - 1],
-                   état=f"🟢 DIVERGENCE CONFIRMÉE : acheter maintenant (ouverture de la bougie de {now.tz_convert(TZ):%H:%M}) · "
-                        f"creux 1 {idx[p1].tz_convert(TZ):%H:%M} clôture {c[p1]:.6g} (RSI 15 min {r15[p1]:.0f}) → "
-                        f"creux 2 {idx[n - 1].tz_convert(TZ):%H:%M} clôture {c[n - 1]:.6g} (RSI 15 min {r15[n - 1]:.0f})"
-                        + (f" · ⚠️ le test était encore en position (achat du {ouvert[-1]['t'].tz_convert(TZ):%d/%m %H:%M}, un objectif "
-                           "pas encore atteint) : il n'aurait pas racheté" if ouvert else ""))
-    elif actif and att:
-        # plusieurs creux 1 possibles : chacun a ses conditions ; l'alarme prend le seuil de prix le plus haut
-        opts = sorted((dict(creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=idx[j] + pd.Timedelta(minutes=15 * GAP[1]))
-                       for r_, j, lim in att), key=lambda d: d["creux1"])
-        txt = " ; ".join(f"creux 1 à {d['creux1'].tz_convert(TZ):%H:%M} (clôture {d['prix1']:.6g}, RSI 15 min {d['rsi1']:.0f}) → "
-                         f"clôture SOUS {d['lim']:.6g} avec un RSI 15 min ≥ {d['rsi_min']:.0f}, avant la clôture de "
-                         f"{(d['avant'] + pd.Timedelta(minutes=15)).tz_convert(TZ):%H:%M}" for d in opts)
-        stt.update(code=2, opts=opts, lim=max(d["lim"] for d in opts), rsi_min=min(d["rsi_min"] for d in opts),
-                   avant=max(d["avant"] for d in opts),
-                   état=f"🟡 {'creux 1 formé' if len(opts) == 1 else f'{len(opts)} creux 1 formés'} : divergence si une bougie 15 min "
-                        f"remplit {'ces conditions' if len(opts) == 1 else 'les conditions de l’un d’eux'}, sans RSI 15 min > {RSI_ENTRE} "
-                        f"d'ici là · {txt}")
-    elif actif and sous30 and r15[n - 1] < RSI_C1 and c[n - 1] < c[n - 1 - PIV:n - 1].min():
-        stt.update(code=3, état=f"🟠 RSI 1 h sous 30 et creux 1 en formation (clôture {c[n - 1]:.6g}, RSI 15 min {r15[n - 1]:.0f}) : "
-                                "confirmé si la prochaine clôture 15 min n'est pas plus basse")
-    elif actif and sous30:
-        stt.update(code=3, état=f"🟠 RSI 1 h sous 30 depuis le {t0.tz_convert(TZ):%d/%m %H:%M} : attendre un creux 15 min avec un RSI 15 min < 30 "
-                                f"(RSI 15 min actuel {r15[n - 1]:.0f}) · signal valable jusqu'au {fin.tz_convert(TZ):%d/%m %H:%M}")
-    elif used:
-        stt.update(code=4, état=f"⚪ divergence déjà donnée pour ce signal (achat à {(used[-1] + pd.Timedelta(minutes=15)).tz_convert(TZ):%d/%m %H:%M}) : "
-                                "un seul achat par signal, attendre un nouveau passage du RSI 1 h sous 30")
-    elif sous30:
-        stt.update(code=4, état=f"⚪ RSI 1 h toujours sous 30, mais signal de plus de 48 h (depuis le {t0.tz_convert(TZ):%d/%m %H:%M}) : "
-                                "attendre que le RSI 1 h repasse au-dessus de 30 puis un nouveau passage sous 30")
-    else:
-        prox = min(r1v[-1], r1_live) if np.isfinite(r1_live) else r1v[-1]
-        if prox < 30:
-            stt.update(code=4, état=f"⚪ PROCHE : RSI 1 h de l'heure en cours à {r1_live:.1f} (sous 30, pas encore clôturé) : "
-                                    f"signal si l'heure clôture sous 30 à {(idx[-1].floor('h') + pd.Timedelta(hours=1)).tz_convert(TZ):%H:%M}")
-        elif prox <= PROCHE:
-            stt.update(code=4, état=f"⚪ PROCHE : RSI 1 h à {r1v[-1]:.1f} (en cours {r1_live:.1f}) : signal sous 30")
+    ch_now = chute(n - 1)[0]
+
+    def etat(vv):
+        """État du scan pour la version vv du test (« base » : la méthode ; « ch20 » : la règle grosse chute, qui garde
+        ses propres signaux consommés : une divergence sans grosse chute ne la consomme pas)."""
+        st_ = {}
+        # signaux encore valables (passage sous 30 il y a moins de 48 h) : comme dans le test, chacun garde ses creux 1 même si un
+        # nouveau passage sous 30 arrive ensuite ; la divergence peut se finir après que le RSI 1 h est remonté au-dessus de 30
+        acts = [r_ for r_ in sid if n <= idx.searchsorted(known[r_]) + WIN]   # même fenêtre de 48 h (WIN bougies) que le test
+        rid = sid[-1] if len(sid) else -1
+        t0 = known[rid] if rid >= 0 else None
+        actif = bool(acts)
+        sous30 = run15[n - 1] >= 0
+        att, p1, used, used_r = [], -1, [], []
+        done_sig = {r["signal"]: r["creux2"] for r in rows if r["var"] == vv}         # signal -> creux 2 de l'achat du test
+        # trade du test encore ouvert (un des objectifs pas encore atteint, ni le stop) : le test ne rachète pas tant qu'il est ouvert
+        ouvert = [r for r in rows if r["var"] == vv and any(r.get(f"m{_k(t)}") == "en cours" for t in TARGETS)]
+        if actif:
+            fin = t0 + pd.Timedelta(hours=48)
+            st_.update(signal=t0, fin=fin)
+            for r_ in acts:                                          # du plus ancien au plus récent, comme le test
+                k0 = idx.searchsorted(known[r_])
+                # comme dans le test, un signal ne donne qu'UN achat : s'il a déjà donné un achat (version de base), il est consommé
+                if known[r_] in done_sig:
+                    used.append(done_sig[known[r_]]); used_r.append(r_); continue
+                q = div_at(n - 1, k0, r_)
+                if q >= 0 and p1 < 0 and (vv != "ch20" or ch_now <= -CHUTE): p1 = q   # grosse chute : seulement si chute ≥ 20 %
+                # creux 1 encore utilisables (si la prochaine bougie est encore dans les 48 h) : même épisode, ≤ 4 h avant la
+                # prochaine bougie, RSI 15 min ≤ 50 depuis ; la divergence viendra d'une clôture sous le plus bas des clôtures
+                # depuis le creux 1 (et au plus +0,5 % du creux 1)
+                if n + 1 > k0 + WIN: continue
+                for j in range(max(k0, n - GAP[1]), n - 1):
+                    if not (c1[j] and run15[j] == r_): continue
+                    if r15[j + 1:].max() > RSI_ENTRE: continue
+                    att.append((r15[j], j, min(c[j + 1:].min(), c[j] * (1 + TOL))))
+            free = [r_ for r_ in acts if r_ not in used_r]
+            actif = bool(free)                                       # reste-t-il un signal pas encore consommé ?
+            if free:                                                 # le signal affiché : le plus récent pas encore consommé
+                t0 = known[free[-1]]; fin = t0 + pd.Timedelta(hours=48); st_.update(signal=t0, fin=fin)
+            sous30 = sous30 and run15[n - 1] in free                 # creux 1 possible seulement dans un signal pas consommé
+        if actif and p1 >= 0:
+            st_.update(code=1, creux1=idx[p1], prix1=c[p1], rsi1=r15[p1], creux2=idx[n - 1], prix2=c[n - 1], rsi2=r15[n - 1], bas2=l[n - 1],
+                       état=f"🟢 DIVERGENCE CONFIRMÉE : acheter maintenant (ouverture de la bougie de {now.tz_convert(TZ):%H:%M}) · "
+                            f"creux 1 {idx[p1].tz_convert(TZ):%H:%M} clôture {c[p1]:.6g} (RSI 15 min {r15[p1]:.0f}) → "
+                            f"creux 2 {idx[n - 1].tz_convert(TZ):%H:%M} clôture {c[n - 1]:.6g} (RSI 15 min {r15[n - 1]:.0f})"
+                            + (f" · ⚠️ le test était encore en position (achat du {ouvert[-1]['t'].tz_convert(TZ):%d/%m %H:%M}, un objectif "
+                               "pas encore atteint) : il n'aurait pas racheté" if ouvert else ""))
+        elif actif and att:
+            # plusieurs creux 1 possibles : chacun a ses conditions ; l'alarme prend le seuil de prix le plus haut
+            opts = sorted((dict(creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=idx[j] + pd.Timedelta(minutes=15 * GAP[1]))
+                           for r_, j, lim in att), key=lambda d: d["creux1"])
+            txt = " ; ".join(f"creux 1 à {d['creux1'].tz_convert(TZ):%H:%M} (clôture {d['prix1']:.6g}, RSI 15 min {d['rsi1']:.0f}) → "
+                             f"clôture SOUS {d['lim']:.6g} avec un RSI 15 min ≥ {d['rsi_min']:.0f}, avant la clôture de "
+                             f"{(d['avant'] + pd.Timedelta(minutes=15)).tz_convert(TZ):%H:%M}" for d in opts)
+            st_.update(code=2, opts=opts, lim=max(d["lim"] for d in opts), rsi_min=min(d["rsi_min"] for d in opts),
+                       avant=max(d["avant"] for d in opts),
+                       état=f"🟡 {'creux 1 formé' if len(opts) == 1 else f'{len(opts)} creux 1 formés'} : divergence si une bougie 15 min "
+                            f"remplit {'ces conditions' if len(opts) == 1 else 'les conditions de l’un d’eux'}, sans RSI 15 min > {RSI_ENTRE} "
+                            f"d'ici là · {txt}")
+        elif actif and sous30 and r15[n - 1] < RSI_C1 and c[n - 1] < c[n - 1 - PIV:n - 1].min():
+            st_.update(code=3, état=f"🟠 RSI 1 h sous 30 et creux 1 en formation (clôture {c[n - 1]:.6g}, RSI 15 min {r15[n - 1]:.0f}) : "
+                                    "confirmé si la prochaine clôture 15 min n'est pas plus basse")
+        elif actif and sous30:
+            st_.update(code=3, état=f"🟠 RSI 1 h sous 30 depuis le {t0.tz_convert(TZ):%d/%m %H:%M} : attendre un creux 15 min avec un RSI 15 min < 30 "
+                                    f"(RSI 15 min actuel {r15[n - 1]:.0f}) · signal valable jusqu'au {fin.tz_convert(TZ):%d/%m %H:%M}")
+        elif used:
+            st_.update(code=4, état=f"⚪ divergence déjà donnée pour ce signal (achat à {(used[-1] + pd.Timedelta(minutes=15)).tz_convert(TZ):%d/%m %H:%M}) : "
+                                    "un seul achat par signal, attendre un nouveau passage du RSI 1 h sous 30")
+        elif sous30:
+            st_.update(code=4, état=f"⚪ RSI 1 h toujours sous 30, mais signal de plus de 48 h (depuis le {t0.tz_convert(TZ):%d/%m %H:%M}) : "
+                                    "attendre que le RSI 1 h repasse au-dessus de 30 puis un nouveau passage sous 30")
         else:
-            stt.update(code=5, état=f"— rien : RSI 1 h à {r1v[-1]:.1f}")
+            prox = min(r1v[-1], r1_live) if np.isfinite(r1_live) else r1v[-1]
+            if prox < 30:
+                st_.update(code=4, état=f"⚪ PROCHE : RSI 1 h de l'heure en cours à {r1_live:.1f} (sous 30, pas encore clôturé) : "
+                                        f"signal si l'heure clôture sous 30 à {(idx[-1].floor('h') + pd.Timedelta(hours=1)).tz_convert(TZ):%H:%M}")
+            elif prox <= PROCHE:
+                st_.update(code=4, état=f"⚪ PROCHE : RSI 1 h à {r1v[-1]:.1f} (en cours {r1_live:.1f}) : signal sous 30")
+            else:
+                st_.update(code=5, état=f"— rien : RSI 1 h à {r1v[-1]:.1f}")
+        return st_
+
+    stt.update(etat("base"))
+    e20 = etat("ch20")
+    stt.update(code20=e20["code"], état20=e20["état"], lim20=e20.get("lim", np.nan), rsi_min20=e20.get("rsi_min", np.nan))
     stt["proche"] = min(r1v[-1], r1_live) if np.isfinite(r1_live) else r1v[-1]
-    stt["chute"] = chute(n - 1)[0]          # du plus haut des 24 h à la dernière clôture (règle à l'essai : ≤ −CHUTE)
+    stt["chute"] = ch_now                   # du plus haut des 24 h à la dernière clôture (règle grosse chute : ≤ −CHUTE)
+    a24 = idx.searchsorted(idx[n - 1] - pd.Timedelta(hours=24))
+    stt["haut24"] = h[a24:n].max()           # plus haut des 24 h : la règle demande une clôture du creux 2 ≤ 80 % de ce prix
     return (pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15, rsi1h=r1k), stt)
 
 
