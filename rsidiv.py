@@ -561,6 +561,18 @@ def _vx(v):
     return f", volume ×{v:.1f}" if np.isfinite(v) else ""
 
 
+def short(rep):
+    """Résumé court à copier depuis un téléphone : l'en-tête, puis le bilan de la cassure, le verdict, le contexte BTC,
+    le volume et la profondeur du RSI (sans les longues listes de variantes, de cryptos ni d'exemples)."""
+    head = rep.split("\n")[0]
+    i = rep.find("LES DIVERGENCES QUI NE CASSENT PAS")
+    if i < 0: i = rep.find("→ ")
+    j = rep.find("\nPAR CRYPTO")
+    if i < 0: return rep
+    body = rep[i:j] if j > i else rep[i:]
+    return head + "\n(résumé : variantes détaillées dans le texte complet)\n\n" + body.strip()
+
+
 def report(V, live, miss, hist):
     if not len(V): return "Aucun trade : pas de données ou pas de signal."
     T = V[V["var"] == "base"].copy()

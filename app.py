@@ -804,9 +804,12 @@ with tab6:
     if RDs and RDs.get("v") != rsidiv.VERSION:
         st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
     elif RDs:
-        with st.expander("📋 Texte à copier (RSI + divergence)", expanded=True):
-            st.code(("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if RDs.get("decal") else "")
-                    + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]), language=None)
+        rep_ = (("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if RDs.get("decal") else "")
+                + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"]))
+        with st.expander("📋 Résumé à copier (verdict, contexte BTC, volume) : court, pour le téléphone", expanded=True):
+            st.code(rsidiv.short(rep_), language=None)
+        with st.expander("📋 Texte complet (RSI + divergence)", expanded=False):
+            st.code(rep_, language=None)
         P_ = rsidiv.losers(RDs["T"])
         if len(P_) and RDs.get("ex"):
             with st.expander("📈 Schémas des 10 trades perdants tirés au hasard (stop −5 %, objectif +2 %)", expanded=False):
