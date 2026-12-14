@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 13
+VERSION = 14
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -40,6 +40,7 @@ TOL = 0.005           # creux 2 : clôture au plus 0,5 % au-dessus de celle du c
 RSI_ENTRE = 50        # entre les deux creux, le RSI 15 min ne dépasse pas 50
 PROCHE = 35           # scan : RSI 1 h jusqu'à 35 = « proche » du signal
 SCAN_DEFAULT = "QNT, LINK, ARB, PLUME, TAO, AVAX, AERO"
+TOP_N = 200                 # scan : top 200 par capitalisation
 RSI_ECART = 3         # RSI 15 min au creux 2 : au moins 3 points au-dessus de celui du creux 1
 RSI_C1 = 30           # RSI 15 min au creux 1 : en survente
 MIN_N = 30
@@ -254,34 +255,44 @@ def _coin(sym, days, decal=0):
     r1_live = rsi(hc).iat[-1]
     stt = dict(crypto=sym, maj=now, prix=c[-1], rsi15=r15[-1], rsi1h=r1v[-1], rsi1h_t=known[-1], rsi1h_live=r1_live,
                tend=up_at(now))
-    # dernier signal (passage sous 30) : la divergence peut se finir après que le RSI 1 h est remonté (creux 1 pendant < 30)
+    # signaux encore valables (passage sous 30 il y a moins de 48 h) : comme dans le test, chacun garde ses creux 1 même si un
+    # nouveau passage sous 30 arrive ensuite ; la divergence peut se finir après que le RSI 1 h est remonté au-dessus de 30
+    acts = [r_ for r_ in sid if n <= idx.searchsorted(known[r_]) + WIN]   # même fenêtre de 48 h (WIN bougies) que le test
     rid = sid[-1] if len(sid) else -1
     t0 = known[rid] if rid >= 0 else None
-    actif = rid >= 0 and idx[-1] < t0 + pd.Timedelta(hours=48)
+    actif = bool(acts)
     sous30 = run15[n - 1] >= 0
     att, p1 = [], -1
     if actif:
-        k0 = idx.searchsorted(t0); fin = t0 + pd.Timedelta(hours=48)
+        fin = t0 + pd.Timedelta(hours=48)
         stt.update(signal=t0, fin=fin)
-        p1 = div_at(n - 1, k0, rid)
-        # creux 1 encore utilisables : même épisode, ≤ 4 h avant la prochaine bougie, RSI 15 min ≤ 50 depuis ; la divergence
-        # viendra d'une clôture sous le plus bas des clôtures depuis le creux 1 (et au plus +0,5 % du creux 1)
-        for j in range(max(k0, n - GAP[1]), n - 1):
-            if not (c1[j] and run15[j] == rid): continue
-            if r15[j + 1:].max() > RSI_ENTRE: continue
-            att.append((r15[j], j, min(c[j + 1:].min(), c[j] * (1 + TOL))))
+        for r_ in acts:
+            k0 = idx.searchsorted(known[r_])
+            q = div_at(n - 1, k0, r_)
+            if q >= 0 and (p1 < 0 or r15[q] < r15[p1]): p1 = q     # comme le test : le creux 1 au RSI le plus bas
+            # creux 1 encore utilisables : même épisode, ≤ 4 h avant la prochaine bougie, RSI 15 min ≤ 50 depuis ; la
+            # divergence viendra d'une clôture sous le plus bas des clôtures depuis le creux 1 (et au plus +0,5 % du creux 1)
+            for j in range(max(k0, n - GAP[1]), n - 1):
+                if not (c1[j] and run15[j] == r_): continue
+                if r15[j + 1:].max() > RSI_ENTRE: continue
+                att.append((r15[j], j, min(c[j + 1:].min(), c[j] * (1 + TOL))))
     if actif and p1 >= 0:
         stt.update(code=1, creux1=idx[p1], prix1=c[p1], rsi1=r15[p1], creux2=idx[n - 1], prix2=c[n - 1], rsi2=r15[n - 1], bas2=l[n - 1],
                    état=f"🟢 DIVERGENCE CONFIRMÉE : acheter maintenant (ouverture de la bougie de {now.tz_convert(TZ):%H:%M}) · "
                         f"creux 1 {idx[p1].tz_convert(TZ):%H:%M} clôture {c[p1]:.6g} (RSI 15 min {r15[p1]:.0f}) → "
                         f"creux 2 {idx[n - 1].tz_convert(TZ):%H:%M} clôture {c[n - 1]:.6g} (RSI 15 min {r15[n - 1]:.0f})")
     elif actif and att:
-        r_, j, lim = min(att)
-        dl = idx[j] + pd.Timedelta(minutes=15 * GAP[1])
-        stt.update(code=2, creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=dl,
-                   état=f"🟡 creux 1 formé à {idx[j].tz_convert(TZ):%H:%M} (clôture {c[j]:.6g}, RSI 15 min {r_:.0f}) : "
-                        f"divergence si une bougie 15 min clôture SOUS {lim:.6g} avec un RSI 15 min ≥ {r_ + RSI_ECART:.0f}, "
-                        f"avant la clôture de {(dl + pd.Timedelta(minutes=15)).tz_convert(TZ):%H:%M}, sans RSI 15 min > {RSI_ENTRE} d'ici là")
+        # plusieurs creux 1 possibles : chacun a ses conditions ; l'alarme prend le seuil de prix le plus haut
+        opts = sorted((dict(creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=idx[j] + pd.Timedelta(minutes=15 * GAP[1]))
+                       for r_, j, lim in att), key=lambda d: d["creux1"])
+        txt = " ; ".join(f"creux 1 à {d['creux1'].tz_convert(TZ):%H:%M} (clôture {d['prix1']:.6g}, RSI 15 min {d['rsi1']:.0f}) → "
+                         f"clôture SOUS {d['lim']:.6g} avec un RSI 15 min ≥ {d['rsi_min']:.0f}, avant la clôture de "
+                         f"{(d['avant'] + pd.Timedelta(minutes=15)).tz_convert(TZ):%H:%M}" for d in opts)
+        stt.update(code=2, opts=opts, lim=max(d["lim"] for d in opts), rsi_min=min(d["rsi_min"] for d in opts),
+                   avant=max(d["avant"] for d in opts),
+                   état=f"🟡 {'creux 1 formé' if len(opts) == 1 else f'{len(opts)} creux 1 formés'} : divergence si une bougie 15 min "
+                        f"remplit {'ces conditions' if len(opts) == 1 else 'les conditions de l’un d’eux'}, sans RSI 15 min > {RSI_ENTRE} "
+                        f"d'ici là · {txt}")
     elif actif and sous30 and r15[n - 1] < RSI_C1 and c[n - 1] < c[n - 1 - PIV:n - 1].min():
         stt.update(code=3, état=f"🟠 RSI 1 h sous 30 et creux 1 en formation (clôture {c[n - 1]:.6g}, RSI 15 min {r15[n - 1]:.0f}) : "
                                 "confirmé si la prochaine clôture 15 min n'est pas plus basse")
@@ -304,16 +315,28 @@ def _coin(sym, days, decal=0):
     return (pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15, rsi1h=r1k), stt)
 
 
-def scan(syms, workers=6):
+def top(n=TOP_N):
+    """Les n plus grosses cryptos par capitalisation (CoinGecko, repli CoinPaprika, puis top n par volume Binance/OKX).
+    Sans stablecoins, tokens emballés ni actions tokenisées. Renvoie (liste, source)."""
+    try:
+        M, src = data.market_caps(n)
+        return list(dict.fromkeys(M.crypto)), f"top {n} par capitalisation ({src})"
+    except Exception:
+        U = data.universe(n)
+        return list(dict.fromkeys(U.crypto)), f"top {n} par volume 24 h ({U.source.iat[0]}) : capitalisation indisponible"
+
+
+def scan(syms, workers=8, progress=None):
     """État actuel de chaque crypto dans la méthode (10 jours de bougies 15 min suffisent). Renvoie (états triés, sans données)."""
     out, miss = [], []
     with ThreadPoolExecutor(workers) as pool:
         futs = [(s, pool.submit(_coin, s, 10)) for s in syms]
-        for s, fu in futs:
+        for i, (s, fu) in enumerate(futs):
             try:
                 out.append(fu.result()[4])
             except Exception as e:
                 miss.append(f"{s} ({str(e)[:100] or type(e).__name__})")
+            if progress: progress((i + 1) / len(futs), f"{i + 1}/{len(futs)} cryptos lues")
     S = pd.DataFrame(out)
     if len(S): S = S.sort_values(["code", "proche"]).reset_index(drop=True)
     return S, miss

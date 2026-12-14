@@ -160,26 +160,36 @@ with tab7:
                "la plus basse depuis le creux 1, au plus +0,5 % au-dessus, RSI 15 min au moins 3 points plus haut, sans RSI 15 min > 50 "
                "entre les deux. 4) Achat à la clôture du creux 2, dans les 48 h après le signal 1 h. Heure de Paris.")
     st.warning("⚠️ Sur les 12 derniers mois (13 cryptos), ce signal n'a pas gagné après frais : stop −5 % et objectif +2 % → 71 % de "
-               "gagnants pour 74 % nécessaires. Ta liste de 7 cryptos doit encore passer le test de la période de contrôle "
-               "(onglet 💼 Stratégies). En attendant : petites mises ou papier.")
-    rs_list = st.text_input("Cryptos à scanner", value=rsidiv.SCAN_DEFAULT, key="rs_list")
+               "gagnants pour 74 % nécessaires. Il n'est pas encore validé (test de la période de contrôle, onglet 💼 Stratégies). "
+               "En attendant : petites mises ou papier.")
+    rs_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_N} (capitalisation)", "Ma liste"], horizontal=True, key="rs_mode")
+    rs_list = st.text_input("Ma liste", value=rsidiv.SCAN_DEFAULT, key="rs_list") if rs_mode == "Ma liste" else None
     if st.button("📡 Scanner maintenant", key="rs_go", width="stretch"):
-        with st.spinner("Lecture des bougies 15 min (10 jours)…"):
-            try:
-                S_, M_ = rsidiv.scan(data.parse_list(rs_list))
-                st.session_state.res_rs = dict(S=S_, miss=M_, v=rsidiv.VERSION)
-            except Exception as e:
-                st.error(str(e)); st.session_state.res_rs = None
+        bar = st.progress(0.0, "Liste des cryptos…")
+        try:
+            if rs_list is None:
+                syms_, src_ = rsidiv.top()
+            else:
+                syms_, src_ = data.parse_list(rs_list), "ma liste"
+            S_, M_ = rsidiv.scan(syms_, progress=lambda f, t: bar.progress(min(f, 1.0), t))
+            st.session_state.res_rs = dict(S=S_, miss=M_, v=rsidiv.VERSION, src=src_, n=len(syms_))
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_rs = None
+        bar.empty()
     RS = st.session_state.get("res_rs")
     if RS and RS.get("v") != rsidiv.VERSION:
         st.warning("⚠️ Scan fait avec une ancienne version : relance-le.")
     elif RS and len(RS["S"]):
         S_ = RS["S"]
-        st.caption(f"Dernière bougie 15 min clôturée à {S_.maj.max().tz_convert(rsidiv.TZ):%d/%m %H:%M} · relance le scan pour mettre à jour.")
+        st.caption(f"{len(S_)} cryptos scannées sur {RS.get('n', len(S_))} ({RS.get('src', '')}) · dernière bougie 15 min clôturée à "
+                   f"{S_.maj.max().tz_convert(rsidiv.TZ):%d/%m %H:%M} · relance le scan pour mettre à jour.")
         titres = {1: "🟢 À acheter maintenant", 2: "🟡 Creux 1 formé : attendre le creux 2", 3: "🟠 RSI 1 h sous 30 : attendre le creux 1",
                   4: "⚪ Proches du signal", 5: "Rien à signaler"}
         for code_, G in S_.groupby("code", sort=True):
             box = st.expander(f"{titres[code_]} ({len(G)})", expanded=code_ < 5)
+            if code_ == 5:      # le reste : une ligne compacte, du plus proche au plus loin du signal
+                box.markdown(" · ".join(f"{x.crypto} {x.rsi1h:.0f}" for x in G.itertuples()) + "  \n(crypto puis RSI 1 h)")
+                continue
             for x in G.itertuples():
                 tnd = "au-dessus de sa moyenne 200 j" if x.tend else "sous sa moyenne 200 j"
                 box.markdown(f"**{x.crypto}** · prix {x.prix:.6g} · RSI 1 h {x.rsi1h:.1f} (en cours {x.rsi1h_live:.1f}) · "
@@ -188,9 +198,11 @@ with tab7:
                     box.markdown(f"➜ Achat ≈ **{x.prix:.6g}** · stop −5 % = **{x.prix * 0.95:.6g}** (alarme TradingView puis vente au marché) · "
                                  f"objectif +1 % = {x.prix * 1.01:.6g} · +2 % = **{x.prix * 1.02:.6g}** (ordre limite)")
                 elif code_ == 2:
-                    box.markdown(f"➜ Alarme TradingView 15 min : clôture sous **{x.lim:.6g}**, puis vérifier le RSI 15 min ≥ {x.rsi_min:.0f}")
-        if RS["miss"]:
-            st.caption("Sans données : " + " · ".join(RS["miss"]))
+                    box.markdown(f"➜ Alarme TradingView 15 min : clôture sous **{x.lim:.6g}**, puis vérifier le RSI 15 min "
+                                 f"(≥ {x.rsi_min:.0f} au minimum, voir la condition du creux 1 concerné)")
+    if RS and RS.get("v") == rsidiv.VERSION and RS["miss"]:
+        with st.expander(f"Sans données ({len(RS['miss'])}) : pas cotées en USDT sur Binance, Gate ou OKX, ou moins de 10 jours"):
+            st.caption(" · ".join(RS["miss"]))
 
 
 # ======================= SCANNER =======================
