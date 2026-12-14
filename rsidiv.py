@@ -75,6 +75,7 @@ VARS.update({k: ("sortie si la divergence échoue" if a == "sx" else f"limite de
 # contrôle et sur les cryptos 201 à 300, jamais sur les données qui l'ont fait naître) ; objectifs plus grands en plus
 CHUTE = 20
 BIG = (0.08, 0.10)
+SLIP = 0.002          # test de robustesse : écart achat / vente en plus des frais, à chaque ordre
 VARS["ch20"] = f"chute d'au moins {CHUTE} % en 24 h avant le creux 2, stop −5 %"
 NO_TRADE = ("BTC", "ETH")      # pas tradées (choix du trader) ; BTC sert seulement de référence de marché
 TOP_TEST = 200
@@ -466,6 +467,7 @@ def _coin(sym, days, decal=0, btc=None):
         else:
             stt.update(code=5, état=f"— rien : RSI 1 h à {r1v[-1]:.1f}")
     stt["proche"] = min(r1v[-1], r1_live) if np.isfinite(r1_live) else r1v[-1]
+    stt["chute"] = chute(n - 1)[0]          # du plus haut des 24 h à la dernière clôture (règle à l'essai : ≤ −CHUTE)
     return (pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15, rsi1h=r1k), stt)
 
 
@@ -803,8 +805,13 @@ def report(V, live, miss, hist):
                 fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants, {A['n']})" if A["n"] else "pas de trade"
                 fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
                 g = _agg(X, f"e{k}")
+                # même trade avec 0,2 % de plus perdu à chaque ordre (écart achat / vente sur une petite crypto après un crash)
+                q = (1 + X[f"r{k}"] / 100) * (1 + COST) / (1 - COST)          # prix de sortie / prix d'achat
+                adj = lambda x: x * (1 - COST - SLIP) / (1 + COST + SLIP) - 1
+                es = _agg(pd.DataFrame({"e": adj(q) / -adj(X.S / X.E) * 10}), "e")
                 L.append(f"   {flag} +{_p(t)} % (il faut {be(t):.0f} %) : tout {g['m']:+.2f} ± {g['marge']:.2f} € ({g['n']} trades, "
-                         f"{g['win']:.0f} % gagnants) · A {fa} · B {fb} · durée médiane {_dur(X[f'd{k}'].median())}")
+                         f"{g['win']:.0f} % gagnants) · A {fa} · B {fb} · durée médiane {_dur(X[f'd{k}'].median())} · "
+                         f"avec 0,2 % de glissement en plus par ordre : {es['m']:+.2f} ± {es['marge']:.2f} €")
         else:
             L.append("   aucun trade")
     if "vs_btc" in T and T.vs_btc.notna().any():

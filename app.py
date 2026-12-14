@@ -193,8 +193,14 @@ with tab7:
             for x in G.itertuples():
                 tnd = ("moins de 200 j d'historique" if x.tend is None or x.tend != x.tend else
                        "au-dessus de sa moyenne 200 j" if x.tend else "sous sa moyenne 200 j")
+                ch_ = getattr(x, "chute", np.nan)
+                fire = ch_ == ch_ and ch_ <= -rsidiv.CHUTE
                 box.markdown(f"**{x.crypto}** · prix {x.prix:.6g} · RSI 1 h {x.rsi1h:.1f} (en cours {x.rsi1h_live:.1f}) · "
-                             f"RSI 15 min {x.rsi15:.0f} · {tnd}  \n{x.état}")
+                             f"RSI 15 min {x.rsi15:.0f} · {tnd} · chute 24 h {ch_:+.0f} %{' 🔥' if fire else ''}  \n{x.état}")
+                if fire and code_ in (1, 2):
+                    box.markdown(f"🔥 Grosse chute (≥ {rsidiv.CHUTE} % en 24 h) : règle à l'essai, **papier seulement** · stop −5 %, "
+                                 (f"objectif +5 % = {x.prix * 1.05:.6g}" if code_ == 1 else "objectif +5 % au-dessus du prix d'achat")
+                                 + " (ou +8 / +10 %, à confirmer)")
                 if code_ == 1:
                     box.markdown(f"➜ Achat ≈ **{x.prix:.6g}** · stop −5 % = **{x.prix * 0.95:.6g}** (alarme TradingView puis vente au marché) · "
                                  f"objectif +1 % = {x.prix * 1.01:.6g} · +2 % = **{x.prix * 1.02:.6g}** (ordre limite)")
