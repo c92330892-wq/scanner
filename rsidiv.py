@@ -72,7 +72,7 @@ EXITS = {f"{k}-{sp * 100:.0f}": (k, sp) for sp in (0.05, 0.03) for k in ("sx", "
 VARS.update({k: ("sortie si la divergence échoue" if a == "sx" else f"limite de temps {a[1:]} h") + f", stop −{sp * 100:.0f} %"
              for k, (a, sp) in EXITS.items()})
 NO_TRADE = ("BTC", "ETH")      # pas tradées (choix du trader) ; BTC sert seulement de référence de marché
-TOP_TEST = 100
+TOP_TEST = 200
 DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, XRP, LTC, LINK, QNT"
 
 
