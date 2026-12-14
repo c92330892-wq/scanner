@@ -38,6 +38,8 @@ PIV = 3               # creux 1 : clôture plus basse que les 3 d'avant (et pas 
 GAP = (2, 16)         # creux 2 : de 30 min (au plus tôt possible) à 4 h après le creux 1
 TOL = 0.005           # creux 2 : clôture au plus 0,5 % au-dessus de celle du creux 1
 RSI_ENTRE = 50        # entre les deux creux, le RSI 15 min ne dépasse pas 50
+PROCHE = 35           # scan : RSI 1 h jusqu'à 35 = « proche » du signal
+SCAN_DEFAULT = "QNT, LINK, ARB, PLUME, TAO, AVAX, AERO"
 RSI_ECART = 3         # RSI 15 min au creux 2 : au moins 3 points au-dessus de celui du creux 1
 RSI_C1 = 30           # RSI 15 min au creux 1 : en survente
 MIN_N = 30
@@ -243,7 +245,78 @@ def _coin(sym, days, decal=0):
                                  vol=hv[mb].max() / vb if vb > 0 else np.nan, var=var, tend=up_at(idx[-1] + pd.Timedelta(minutes=15))))
     # RSI 1 h pour les schémas : sur chaque bougie 15 min, le dernier RSI 1 h CONNU (heure clôturée) à son ouverture
     r1k = pd.Series(r1v, index=known).reindex(idx, method="ffill").to_numpy()
-    return pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15, rsi1h=r1k)
+    # ÉTAT ACTUEL (pour le scan en direct) : où en est la crypto dans la méthode, à la clôture de la dernière bougie 15 min
+    now = idx[-1] + pd.Timedelta(minutes=15)
+    # RSI 1 h de l'heure en cours (pas finie) : comme TradingView l'affiche en direct, à titre indicatif
+    hc = H.c
+    if idx[-1].floor("h") not in H.index:
+        hc = pd.concat([hc, pd.Series([c[-1]], index=[idx[-1].floor("h")])])
+    r1_live = rsi(hc).iat[-1]
+    stt = dict(crypto=sym, maj=now, prix=c[-1], rsi15=r15[-1], rsi1h=r1v[-1], rsi1h_t=known[-1], rsi1h_live=r1_live,
+               tend=up_at(now))
+    # dernier signal (passage sous 30) : la divergence peut se finir après que le RSI 1 h est remonté (creux 1 pendant < 30)
+    rid = sid[-1] if len(sid) else -1
+    t0 = known[rid] if rid >= 0 else None
+    actif = rid >= 0 and idx[-1] < t0 + pd.Timedelta(hours=48)
+    sous30 = run15[n - 1] >= 0
+    att, p1 = [], -1
+    if actif:
+        k0 = idx.searchsorted(t0); fin = t0 + pd.Timedelta(hours=48)
+        stt.update(signal=t0, fin=fin)
+        p1 = div_at(n - 1, k0, rid)
+        # creux 1 encore utilisables : même épisode, ≤ 4 h avant la prochaine bougie, RSI 15 min ≤ 50 depuis ; la divergence
+        # viendra d'une clôture sous le plus bas des clôtures depuis le creux 1 (et au plus +0,5 % du creux 1)
+        for j in range(max(k0, n - GAP[1]), n - 1):
+            if not (c1[j] and run15[j] == rid): continue
+            if r15[j + 1:].max() > RSI_ENTRE: continue
+            att.append((r15[j], j, min(c[j + 1:].min(), c[j] * (1 + TOL))))
+    if actif and p1 >= 0:
+        stt.update(code=1, creux1=idx[p1], prix1=c[p1], rsi1=r15[p1], creux2=idx[n - 1], prix2=c[n - 1], rsi2=r15[n - 1], bas2=l[n - 1],
+                   état=f"🟢 DIVERGENCE CONFIRMÉE : acheter maintenant (ouverture de la bougie de {now.tz_convert(TZ):%H:%M}) · "
+                        f"creux 1 {idx[p1].tz_convert(TZ):%H:%M} clôture {c[p1]:.6g} (RSI 15 min {r15[p1]:.0f}) → "
+                        f"creux 2 {idx[n - 1].tz_convert(TZ):%H:%M} clôture {c[n - 1]:.6g} (RSI 15 min {r15[n - 1]:.0f})")
+    elif actif and att:
+        r_, j, lim = min(att)
+        dl = idx[j] + pd.Timedelta(minutes=15 * GAP[1])
+        stt.update(code=2, creux1=idx[j], prix1=c[j], rsi1=r_, lim=lim, rsi_min=r_ + RSI_ECART, avant=dl,
+                   état=f"🟡 creux 1 formé à {idx[j].tz_convert(TZ):%H:%M} (clôture {c[j]:.6g}, RSI 15 min {r_:.0f}) : "
+                        f"divergence si une bougie 15 min clôture SOUS {lim:.6g} avec un RSI 15 min ≥ {r_ + RSI_ECART:.0f}, "
+                        f"avant la clôture de {(dl + pd.Timedelta(minutes=15)).tz_convert(TZ):%H:%M}, sans RSI 15 min > {RSI_ENTRE} d'ici là")
+    elif actif and sous30 and r15[n - 1] < RSI_C1 and c[n - 1] < c[n - 1 - PIV:n - 1].min():
+        stt.update(code=3, état=f"🟠 RSI 1 h sous 30 et creux 1 en formation (clôture {c[n - 1]:.6g}, RSI 15 min {r15[n - 1]:.0f}) : "
+                                "confirmé si la prochaine clôture 15 min n'est pas plus basse")
+    elif actif and sous30:
+        stt.update(code=3, état=f"🟠 RSI 1 h sous 30 depuis le {t0.tz_convert(TZ):%d/%m %H:%M} : attendre un creux 15 min avec un RSI 15 min < 30 "
+                                f"(RSI 15 min actuel {r15[n - 1]:.0f}) · signal valable jusqu'au {fin.tz_convert(TZ):%d/%m %H:%M}")
+    elif sous30:
+        stt.update(code=4, état=f"⚪ RSI 1 h toujours sous 30, mais signal de plus de 48 h (depuis le {t0.tz_convert(TZ):%d/%m %H:%M}) : "
+                                "attendre que le RSI 1 h repasse au-dessus de 30 puis un nouveau passage sous 30")
+    else:
+        prox = min(r1v[-1], r1_live) if np.isfinite(r1_live) else r1v[-1]
+        if prox < 30:
+            stt.update(code=4, état=f"⚪ PROCHE : RSI 1 h de l'heure en cours à {r1_live:.1f} (sous 30, pas encore clôturé) : "
+                                    f"signal si l'heure clôture sous 30 à {(idx[-1].floor('h') + pd.Timedelta(hours=1)).tz_convert(TZ):%H:%M}")
+        elif prox <= PROCHE:
+            stt.update(code=4, état=f"⚪ PROCHE : RSI 1 h à {r1v[-1]:.1f} (en cours {r1_live:.1f}) : signal sous 30")
+        else:
+            stt.update(code=5, état=f"— rien : RSI 1 h à {r1v[-1]:.1f}")
+    stt["proche"] = min(r1v[-1], r1_live) if np.isfinite(r1_live) else r1v[-1]
+    return (pd.DataFrame(rows), live, (idx[-1] - idx[0]).days, df[["open", "high", "low", "close"]].assign(rsi=r15, rsi1h=r1k), stt)
+
+
+def scan(syms, workers=6):
+    """État actuel de chaque crypto dans la méthode (10 jours de bougies 15 min suffisent). Renvoie (états triés, sans données)."""
+    out, miss = [], []
+    with ThreadPoolExecutor(workers) as pool:
+        futs = [(s, pool.submit(_coin, s, 10)) for s in syms]
+        for s, fu in futs:
+            try:
+                out.append(fu.result()[4])
+            except Exception as e:
+                miss.append(f"{s} ({str(e)[:100] or type(e).__name__})")
+    S = pd.DataFrame(out)
+    if len(S): S = S.sort_values(["code", "proche"]).reset_index(drop=True)
+    return S, miss
 
 
 def losers(T, n=10):

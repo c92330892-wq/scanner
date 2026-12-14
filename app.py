@@ -151,7 +151,47 @@ def _rd_chart(r, d, i):
     return fig
 
 
-tab1, tab5, tab6, tab2, tab4 = st.tabs(["🔎 Scanner", "📈 Marché", "💼 Stratégies", "📊 Analyse", "🧪 Vérifier"])
+tab1, tab7, tab5, tab6, tab2, tab4 = st.tabs(["🔎 Scanner", "📡 Scan RSI", "📈 Marché", "💼 Stratégies", "📊 Analyse", "🧪 Vérifier"])
+
+with tab7:
+    st.markdown("**📡 Ma méthode : RSI 1 h sous 30 puis divergence haussière RSI 15 min**")
+    st.caption("1) Une bougie 1 h clôture avec un RSI < 30. 2) Pendant que le RSI 1 h est encore sous 30 : creux 1 = clôture 15 min avec "
+               "un RSI 15 min < 30 (plus basse que les 3 d'avant, la suivante pas plus basse). 3) Creux 2 de 30 min à 4 h après : clôture "
+               "la plus basse depuis le creux 1, au plus +0,5 % au-dessus, RSI 15 min au moins 3 points plus haut, sans RSI 15 min > 50 "
+               "entre les deux. 4) Achat à la clôture du creux 2, dans les 48 h après le signal 1 h. Heure de Paris.")
+    st.warning("⚠️ Sur les 12 derniers mois (13 cryptos), ce signal n'a pas gagné après frais : stop −5 % et objectif +2 % → 71 % de "
+               "gagnants pour 74 % nécessaires. Ta liste de 7 cryptos doit encore passer le test de la période de contrôle "
+               "(onglet 💼 Stratégies). En attendant : petites mises ou papier.")
+    rs_list = st.text_input("Cryptos à scanner", value=rsidiv.SCAN_DEFAULT, key="rs_list")
+    if st.button("📡 Scanner maintenant", key="rs_go", width="stretch"):
+        with st.spinner("Lecture des bougies 15 min (10 jours)…"):
+            try:
+                S_, M_ = rsidiv.scan(data.parse_list(rs_list))
+                st.session_state.res_rs = dict(S=S_, miss=M_, v=rsidiv.VERSION)
+            except Exception as e:
+                st.error(str(e)); st.session_state.res_rs = None
+    RS = st.session_state.get("res_rs")
+    if RS and RS.get("v") != rsidiv.VERSION:
+        st.warning("⚠️ Scan fait avec une ancienne version : relance-le.")
+    elif RS and len(RS["S"]):
+        S_ = RS["S"]
+        st.caption(f"Dernière bougie 15 min clôturée à {S_.maj.max().tz_convert(rsidiv.TZ):%d/%m %H:%M} · relance le scan pour mettre à jour.")
+        titres = {1: "🟢 À acheter maintenant", 2: "🟡 Creux 1 formé : attendre le creux 2", 3: "🟠 RSI 1 h sous 30 : attendre le creux 1",
+                  4: "⚪ Proches du signal", 5: "Rien à signaler"}
+        for code_, G in S_.groupby("code", sort=True):
+            box = st.expander(f"{titres[code_]} ({len(G)})", expanded=code_ < 5)
+            for x in G.itertuples():
+                tnd = "au-dessus de sa moyenne 200 j" if x.tend else "sous sa moyenne 200 j"
+                box.markdown(f"**{x.crypto}** · prix {x.prix:.6g} · RSI 1 h {x.rsi1h:.1f} (en cours {x.rsi1h_live:.1f}) · "
+                             f"RSI 15 min {x.rsi15:.0f} · {tnd}  \n{x.état}")
+                if code_ == 1:
+                    box.markdown(f"➜ Achat ≈ **{x.prix:.6g}** · stop −5 % = **{x.prix * 0.95:.6g}** (alarme TradingView puis vente au marché) · "
+                                 f"objectif +1 % = {x.prix * 1.01:.6g} · +2 % = **{x.prix * 1.02:.6g}** (ordre limite)")
+                elif code_ == 2:
+                    box.markdown(f"➜ Alarme TradingView 15 min : clôture sous **{x.lim:.6g}**, puis vérifier le RSI 15 min ≥ {x.rsi_min:.0f}")
+        if RS["miss"]:
+            st.caption("Sans données : " + " · ".join(RS["miss"]))
+
 
 # ======================= SCANNER =======================
 with tab1:
