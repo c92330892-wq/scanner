@@ -18,7 +18,7 @@ Variantes (les mêmes règles, simulées séparément) :
 - « creux » : stop 0,3 % sous le 2e creux au lieu de −5 %, mais toujours entre −1 % et −5 % du prix d'achat.
 - objectifs courts (+1 / +1,5 / +2 / +3 %) avec des stops fixes −2 / −3 / −4 % (et −5 % de la base) ;
 - stop suiveur : −1 % au départ, remonté à −0,5 %, 0 % ou +0,5 % dès que le prix touche +0,5 %.
-- cassure de la droite de tendance baissière du RSI 15 min (voir DT), stop −5 %.
+- cassure de la droite de tendance baissière du RSI 15 min (voir DT), stop −5 % ou −3 %.
 Comparaison en € pour 10 € risqués : la taille de position est choisie pour perdre 10 € au stop (frais compris)."""
 import numpy as np
 import pandas as pd
@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 15
+VERSION = 16
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -61,10 +61,10 @@ VARS.update({k: f"stop −1 %, remonté à {v * 100:+g} % dès +0,5 %".replace("
 #  tracé « 2 » : plus haut RSI depuis le début de l'heure du signal 1 h (jusqu'au creux 1) → plus haut RSI entre les 2 creux
 #  entrée « c » : achat à la clôture de la 1re bougie dont le RSI clôture au-dessus de la droite, au plus 4 h après le creux 2,
 #                 annulé si le prix clôture sous le creux 2 avant ; « d » : achat au creux 2 seulement si son RSI est déjà au-dessus
-DT = {"dt1c": (1, "c"), "dt1d": (1, "d"), "dt2c": (2, "c"), "dt2d": (2, "d")}
+DT = {f"dt{a}{b}{'' if sp == 0.05 else '-3'}": (a, b, sp) for sp in (0.05, 0.03) for a in (1, 2) for b in "cd"}
 _DTL = {1: "droite des 2 derniers sommets", 2: "droite depuis le plus haut du signal",
         "c": "achat à la cassure (≤ 4 h après le creux 2)", "d": "achat au creux 2 seulement s'il est déjà au-dessus"}
-VARS.update({k: f"{_DTL[a]}, {_DTL[b]}" for k, (a, b) in DT.items()})
+VARS.update({k: f"{_DTL[a]}, {_DTL[b]}, stop −{sp * 100:.0f} %" for k, (a, b, sp) in DT.items()})
 DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, ETH, BTC, XRP, LTC, LINK, QNT"
 
 
@@ -84,6 +84,7 @@ def _p(t):
 def _stop(E, p2, var):
     """Prix du stop : −5 % fixe, stop fixe plus serré (s2/s3/s4), ou 0,3 % sous le 2e creux borné entre −1 % et −5 %."""
     if var in SFIX: return E * (1 - SFIX[var])
+    if var in DT: return E * (1 - DT[var][2])
     if var in TRAIL: return E * (1 - TRAIL0)
     if "creux" not in var: return E * (1 - STOP)
     return min(max(p2 * (1 - MARGE), E * (1 - STOP)), E * (1 - STOP_MIN))
@@ -240,7 +241,7 @@ def _coin(sym, days, decal=0):
                 f = p2 + 1                                        # achat à l'ouverture qui suit la clôture du creux 2
                 cb = None
                 if var in DT:                                     # attendre la cassure de la droite du RSI 15 min
-                    cb = cassure(p1, p2, k0, *DT[var])
+                    cb = cassure(p1, p2, k0, *DT[var][:2])
                     if cb is None or cb < 0: continue
                     f = cb + 1
                 tconf = idx[p2] + pd.Timedelta(minutes=15)        # clôture de la bougie du creux 2
@@ -253,7 +254,7 @@ def _coin(sym, days, decal=0):
                             rsi1h_min=rmin, rsi1h_sig=r1v[rid], rsi1h_c1=_r1_at(idx[p1]),
                             vol=vol, var=var, tend=up_at(tconf))
                 if cb is not None: info.update(cassure=idx[cb], rsi_cas=r15[cb])
-                if var == "base":                                 # pour l'analyse : cette divergence a-t-elle cassé la droite ?
+                if var in ("base", "s3"):                         # pour l'analyse : cette divergence a-t-elle cassé la droite ?
                     for md in (1, 2):
                         q = cassure(p1, p2, k0, md, "c")
                         info[f"cas{md}"] = ("pas de droite baissière" if q is None else "cassure" if q >= 0
@@ -459,11 +460,11 @@ def be(t, stop=STOP):
     return p / (g + p) * 100
 
 
-def _grp(fl, z, X, col):
+def _grp(fl, z, X, col, u="%"):
     def f(G):
         if not G["n"]: return "pas de trade"
         mg = f" ± {G['marge']:.2f}" if np.isfinite(G["marge"]) else ""
-        return f"{G['m']:+.2f}{mg} % ({G['n']} trades, {G['win']:.0f} % gagnants)"
+        return f"{G['m']:+.2f}{mg} {u} ({G['n']} trades, {G['win']:.0f} % gagnants)"
     return f"{fl}{z} : A {f(_agg(X[X['période'] == 'A'], col))} · B {f(_agg(X[X['période'] == 'B'], col))}"
 
 
@@ -580,7 +581,7 @@ def report(V, live, miss, hist):
                      f"stop remonté {mot.get('stop suiveur', 0):.0f} %, stop −1 % {mot.get('stop', 0):.0f} % · durée médiane {X[f'd{k}'].median():.0f} h")
             if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
     # cassure de la droite de tendance baissière du RSI 15 min
-    L += ["", "CASSURE DE LA DROITE DE TENDANCE BAISSIÈRE DU RSI 15 MIN (stop −5 %, toutes tendances ; € par trade pour 10 € risqués, "
+    L += ["", "CASSURE DE LA DROITE DE TENDANCE BAISSIÈRE DU RSI 15 MIN (stop −5 % ou −3 % sous le prix d'achat, toutes tendances ; € par trade pour 10 € risqués, "
               "frais compris). Droite = 2 sommets du RSI 15 min, le 2e plus bas : « 2 derniers sommets » = plus haut RSI des 4 h avant le "
               "creux 1 → plus haut RSI entre les 2 creux ; « depuis le plus haut du signal » = plus haut RSI depuis le début de l'heure "
               "1 h sous 30 jusqu'au creux 1 → plus haut RSI entre les 2 creux. Cassure = une bougie 15 min dont le RSI clôture au-dessus "
@@ -597,20 +598,24 @@ def report(V, live, miss, hist):
             tests[var, t] = flag
             fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants)" if A["n"] else "pas de trade"
             fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
-            L.append(f"   {flag} +{_p(t)} % (il faut {be(t):.0f} %) : A {fa} · B {fb} · durée médiane {X[f'd{k}'].median():.0f} h")
+            L.append(f"   {flag} +{_p(t)} % (il faut {be(t, DT[var][2]):.0f} %) : A {fa} · B {fb} · durée médiane {X[f'd{k}'].median():.0f} h")
             if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
     if "cas1" in T:
-        L += ["", "LES DIVERGENCES QUI NE CASSENT PAS LA DROITE FINISSENT-ELLES AU STOP ? (version de base : achat au creux 2, stop −5 % ; "
-                  "« cassure » = le RSI 15 min clôture au-dessus de la droite dans les 4 h, avant que le prix clôture sous le creux 2 ; "
-                  "on regarde ce que la divergence a fait APRÈS l'achat, pour comprendre, pas pour décider)"]
-        for md, lab in ((1, "2 derniers sommets"), (2, "depuis le plus haut du signal")):
-            L.append(f"Droite « {lab} » (objectif +2 %)")
-            for z in ("cassure", "pas de cassure", "pas de droite baissière"):
-                X = T[T[f"cas{md}"] == z]
-                if not len(X): L.append(f"   • {z} : aucun trade"); continue
-                fin_ = X["m2"].isin(["stop", "objectif"])
-                st = (X["m2"] == "stop").sum() / fin_.sum() * 100 if fin_.any() else np.nan
-                L.append(f"   • {z} : {len(X)} trade{'s' if len(X) > 1 else ''}, {st:.0f} % finis au stop · " + _grp("", "résultat", X, "r2"))
+        L += ["", "LES DIVERGENCES QUI NE CASSENT PAS LA DROITE FINISSENT-ELLES AU STOP ? (achat au creux 2 ; « cassure » = le RSI "
+                  "15 min clôture au-dessus de la droite dans les 4 h, avant que le prix clôture sous le creux 2 ; on regarde ce que la "
+                  "divergence a fait APRÈS l'achat, pour comprendre, pas pour décider)"]
+        for sv, sp in (("base", STOP), ("s3", SFIX["s3"])):
+            X0 = V[V["var"] == sv]
+            if "cas1" not in X0 or not len(X0): continue
+            for md, lab in ((1, "2 derniers sommets"), (2, "depuis le plus haut du signal")):
+                L.append(f"Stop −{sp * 100:.0f} %, droite « {lab} » (objectif +2 %)")
+                for z in ("cassure", "pas de cassure", "pas de droite baissière"):
+                    X = X0[X0[f"cas{md}"] == z]
+                    if not len(X): L.append(f"   • {z} : aucun trade"); continue
+                    fin_ = X["m2"].isin(["stop", "objectif"])
+                    st = (X["m2"] == "stop").sum() / fin_.sum() * 100 if fin_.any() else np.nan
+                    L.append(f"   • {z} : {len(X)} trade{'s' if len(X) > 1 else ''}, {st:.0f} % finis au stop · "
+                             + _grp("", "pour 10 € risqués", X, "e2", "€"))
     if bv:
         L.append(f"→ Retenue (positive sur A et B, la meilleure sur A) : {VARS[bv]}, objectif +{_p(bvt)} %.")
         nc, nok = len(tests), sum(v != "•" for v in tests.values())   # combinaisons distinctes (variante, objectif)
