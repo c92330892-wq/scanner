@@ -162,7 +162,7 @@ with tab7:
     st.warning("⚠️ Sur les 12 derniers mois (13 cryptos), ce signal n'a pas gagné après frais : stop −5 % et objectif +2 % → 71 % de "
                "gagnants pour 74 % nécessaires. Il n'est pas encore validé (test de la période de contrôle, onglet 💼 Stratégies). "
                "En attendant : petites mises ou papier.")
-    rs_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_N} (capitalisation)", "Ma liste"], horizontal=True, key="rs_mode")
+    rs_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_N} (capitalisation, sans BTC ni ETH)", "Ma liste"], horizontal=True, key="rs_mode")
     rs_list = st.text_input("Ma liste", value=rsidiv.SCAN_DEFAULT, key="rs_list") if rs_mode == "Ma liste" else None
     if st.button("📡 Scanner maintenant", key="rs_go", width="stretch"):
         bar = st.progress(0.0, "Liste des cryptos…")
@@ -781,9 +781,11 @@ with tab6:
     st.markdown("**📉 RSI 1 h sous 30 puis divergence haussière RSI en 15 min**")
     st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min sur les clôtures (creux 1 avec RSI < 30 pendant que le RSI 1 h est encore sous 30, "
                "creux 2 dans les 4 h, plus bas ou au plus +0,5 %, RSI d'au moins 3 points plus haut, sans RSI > 50 entre les deux) → achat dès la clôture du creux 2. Stop −5 % ou sous le 2e creux, avec ou sans filtre moyenne 200 j, "
-               "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, un stop suiveur (−1 %, remonté dès +0,5 %) et l'achat à la cassure de la droite de tendance baissière du RSI 15 min, pas de limite de temps. "
-               "1 an de bougies 15 min (les 12 derniers mois, ou les 12 d'avant en contrôle), 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes.")
-    rd_list = st.text_input("Cryptos", value=rsidiv.DEFAULT, key="rd_list")
+               "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, un stop suiveur (−1 %, remonté dès +0,5 %), l'achat à la cassure de la droite de tendance baissière du RSI 15 min (stop −5 % ou −3 %), "
+               "la vente si la divergence échoue ou au bout de 12 / 24 / 48 h, et le contexte BTC (BTC et ETH ne sont pas tradées). "
+               "1 an de bougies 15 min (les 12 derniers mois, ou les 12 d'avant en contrôle), 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes pour 15 cryptos, 10 à 20 minutes pour le top 100.")
+    rd_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_TEST} (capitalisation, sans BTC ni ETH)", "Ma liste"], horizontal=True, key="rd_mode")
+    rd_list = st.text_input("Ma liste", value=rsidiv.DEFAULT, key="rd_list") if rd_mode == "Ma liste" else None
     rd_per = st.radio("Période", ["12 derniers mois", "12 mois d'avant (contrôle)"], horizontal=True, key="rd_per",
                       help="Contrôle : les 12 mois qui précèdent. Si tu as choisi tes cryptos d'après les résultats des 12 derniers mois, "
                            "c'est la seule période qui les juge honnêtement (elle n'a pas servi à les choisir).")
@@ -791,7 +793,8 @@ with tab6:
         bar = st.progress(0.0, text="Lecture des bougies 15 min…")
         try:
             dec_ = 365 if rd_per.startswith("12 mois d'avant") else 0
-            T_, live_, miss_, hist_, ex_ = rsidiv.run(data.parse_list(rd_list), decal=dec_,
+            syms_ = rsidiv.top(rsidiv.TOP_TEST)[0] if rd_list is None else data.parse_list(rd_list)
+            T_, live_, miss_, hist_, ex_ = rsidiv.run(syms_, decal=dec_,
                                                       progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
             st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION, decal=dec_)
         except Exception as e:

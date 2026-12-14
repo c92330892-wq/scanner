@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 16
+VERSION = 17
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -65,7 +65,15 @@ DT = {f"dt{a}{b}{'' if sp == 0.05 else '-3'}": (a, b, sp) for sp in (0.05, 0.03)
 _DTL = {1: "droite des 2 derniers sommets", 2: "droite depuis le plus haut du signal",
         "c": "achat à la cassure (≤ 4 h après le creux 2)", "d": "achat au creux 2 seulement s'il est déjà au-dessus"}
 VARS.update({k: f"{_DTL[a]}, {_DTL[b]}, stop −{sp * 100:.0f} %" for k, (a, b, sp) in DT.items()})
-DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, ETH, BTC, XRP, LTC, LINK, QNT"
+# sorties anticipées (achat au creux 2 comme la base) : « sx » = vendre au marché si, dans les 4 h après le creux 2, le prix
+# clôture sous le creux 2 avant que le RSI 15 min casse sa droite (2 derniers sommets), ou si la droite n'est pas cassée en
+# 4 h ; « tNN » = vendre au marché au bout de NN heures si ni l'objectif ni le stop n'est touché
+EXITS = {f"{k}-{sp * 100:.0f}": (k, sp) for sp in (0.05, 0.03) for k in ("sx", "t12", "t24", "t48")}
+VARS.update({k: ("sortie si la divergence échoue" if a == "sx" else f"limite de temps {a[1:]} h") + f", stop −{sp * 100:.0f} %"
+             for k, (a, sp) in EXITS.items()})
+NO_TRADE = ("BTC", "ETH")      # pas tradées (choix du trader) ; BTC sert seulement de référence de marché
+TOP_TEST = 100
+DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, XRP, LTC, LINK, QNT"
 
 
 def _net(px, E):
@@ -85,16 +93,18 @@ def _stop(E, p2, var):
     """Prix du stop : −5 % fixe, stop fixe plus serré (s2/s3/s4), ou 0,3 % sous le 2e creux borné entre −1 % et −5 %."""
     if var in SFIX: return E * (1 - SFIX[var])
     if var in DT: return E * (1 - DT[var][2])
+    if var in EXITS: return E * (1 - EXITS[var][1])
     if var in TRAIL: return E * (1 - TRAIL0)
     if "creux" not in var: return E * (1 - STOP)
     return min(max(p2 * (1 - MARGE), E * (1 - STOP)), E * (1 - STOP_MIN))
 
 
-def _trade(o, h, l, f, E, S=None, S1=None):
+def _trade(o, h, l, f, E, S=None, S1=None, ex=None):
     """Pour chaque objectif : (résultat net %, motif, bougie de sortie), ou None si ni objectif ni stop touché (en cours).
     Achat à l'ouverture E de la bougie f, sans limite de temps.
     S1 (stop suiveur) : dès qu'une bougie touche E × (1 + TRIG), le stop passe à S1 à partir de la bougie SUIVANTE
-    (dans une même bougie on ne sait pas si le haut est venu avant le bas : cas le plus défavorable)."""
+    (dans une même bougie on ne sait pas si le haut est venu avant le bas : cas le plus défavorable).
+    ex = (bougie, motif) : vente au marché à l'OUVERTURE de cette bougie si ni le stop ni l'objectif n'a été touché avant."""
     if S is None: S = E * (1 - STOP)
     oo, hh, ll = o[f:], h[f:], l[f:]
     js = np.flatnonzero(ll <= S)
@@ -106,12 +116,15 @@ def _trade(o, h, l, f, E, S=None, S1=None):
             j1 = np.flatnonzero(ll[jg[0] + 1:] <= S1)
             if len(j1): js, S, ms = jg[0] + 1 + j1[0], S1, "stop suiveur"
             else: js = -1
+    xr = ex[0] - f if ex is not None and ex[0] < len(o) else -1      # sortie forcée (relative), -1 = pas (encore) connue
     out = {}
     for t in TARGETS:
         T = E * (1 + t)
         jt = np.flatnonzero(hh >= T)
         jt = jt[0] if len(jt) else -1
-        if js >= 0 and (jt < 0 or js <= jt):
+        if xr > 0 and (js < 0 or xr <= js) and (jt < 0 or xr <= jt):
+            out[t] = (_net(oo[xr], E), ex[1], f + xr)
+        elif js >= 0 and (jt < 0 or js <= jt):
             out[t] = (_net(S if js == 0 else min(oo[js], S), E), ms, f + js)
         elif jt >= 0:
             out[t] = (_net(T if jt == 0 else max(oo[jt], T), E), "objectif", f + jt)
@@ -120,7 +133,20 @@ def _trade(o, h, l, f, E, S=None, S1=None):
     return out
 
 
-def _coin(sym, days, decal=0):
+def _btc_ref(days, decal=0):
+    """BTC comme référence de marché : clôtures 15 min (index = ouverture) et RSI 1 h (index = clôture de l'heure), ou None."""
+    try:
+        df, _ = data.candles("BTC", "15m", (days + decal + 5) * 96, fetchers=(data.candles_binance, data.candles_gate, data.candles_okx))
+    except Exception:
+        return None
+    if df is None or len(df) < 96 * 2: return None
+    df = df[~df.index.duplicated()]
+    H = df.groupby(df.index.floor("h")).agg(c=("close", "last"), n=("close", "size"))
+    H = H[H.n == 4]
+    return dict(c=df.close, r1=pd.Series(rsi(H.c).to_numpy(), index=H.index + pd.Timedelta(hours=1)))
+
+
+def _coin(sym, days, decal=0, btc=None):
     """decal : nombre de jours retirés à la fin (0 = les 12 derniers mois ; 365 = les 12 mois d'avant, période de contrôle).
     Les trades ouverts avant la fin de la période vont jusqu'à leur sortie réelle."""
     fx = (data.candles_binance, data.candles_gate, data.candles_okx)
@@ -204,6 +230,34 @@ def _coin(sym, days, decal=0):
             if r15[q] > ln(q): return q
         return -2 if p2 + GAP[1] > n - 1 else -1          # -2 : fin des données avant la fin des 4 h (on ne sait pas encore)
 
+    def sortie(p1, p2, k0):
+        """Sortie anticipée d'un achat au creux 2 : (bougie dont l'OUVERTURE sert de vente, motif) ou None.
+        Dans les 4 h après le creux 2 : clôture sous le creux 2 avant la cassure de la droite du RSI 15 min (2 derniers sommets)
+        → vente à l'ouverture suivante ; droite pas cassée au bout de 4 h → vente à l'ouverture suivante.
+        Sans droite baissière : seulement la règle « clôture sous le creux 2 dans les 4 h »."""
+        ln = droite(p1, p2, k0, 1)
+        if ln is not None and r15[p2] > ln(p2): return None              # déjà cassée au creux 2
+        for q in range(p2 + 1, min(p2 + GAP[1], n - 1) + 1):
+            if ln is not None and r15[q] > ln(q): return None           # cassure : on garde la position
+            if c[q] < c[p2]: return (q + 1, "sortie anticipée")
+        if ln is not None and p2 + GAP[1] <= n - 1: return (p2 + GAP[1] + 1, "sortie anticipée")
+        return None if p2 + GAP[1] <= n - 1 else (n + 1, "sortie anticipée")   # (fin des données : pas encore connue)
+
+    def ctx_btc(p2):
+        """À la clôture du creux 2 : (variation 24 h de la crypto − celle de BTC, en points de %, BTC sous 30 en RSI 1 h ?)."""
+        if btc is None: return np.nan, np.nan
+        t = idx[p2]; t24 = t - pd.Timedelta(hours=24)
+        j0 = idx.searchsorted(t24, side="right") - 1
+        bc = btc["c"]; jb, jb0 = bc.index.searchsorted(t, side="right") - 1, bc.index.searchsorted(t24, side="right") - 1
+        vs = np.nan
+        if j0 >= 0 and jb0 >= 0 and idx[j0] >= t24 - pd.Timedelta(hours=1) and bc.index[jb] >= t - pd.Timedelta(hours=1) \
+                and bc.index[jb0] >= t24 - pd.Timedelta(hours=1):
+            vs = ((c[p2] / c[j0]) - (bc.iat[jb] / bc.iat[jb0])) * 100
+        rr = btc["r1"]; tc = t + pd.Timedelta(minutes=15)
+        j = rr.index.searchsorted(tc, side="right") - 1                 # dernière heure BTC clôturée à la clôture du creux 2
+        b30 = bool(rr.iat[j] < 30) if j >= 0 and rr.index[j] >= tc - pd.Timedelta(hours=2) and np.isfinite(rr.iat[j]) else np.nan
+        return vs, b30
+
     # tendance de fond : clôture journalière > moyenne 200 j, connue à la clôture du jour (index = ouverture)
     try:
         dd, _ = data.candles(sym, "1d", days + decal + 260, fetchers=fx)
@@ -254,6 +308,7 @@ def _coin(sym, days, decal=0):
                             rsi1h_min=rmin, rsi1h_sig=r1v[rid], rsi1h_c1=_r1_at(idx[p1]),
                             vol=vol, var=var, tend=up_at(tconf))
                 if cb is not None: info.update(cassure=idx[cb], rsi_cas=r15[cb])
+                info["vs_btc"], info["btc30"] = ctx_btc(p2)
                 if var in ("base", "s3"):                         # pour l'analyse : cette divergence a-t-elle cassé la droite ?
                     for md in (1, 2):
                         q = cassure(p1, p2, k0, md, "c")
@@ -263,13 +318,21 @@ def _coin(sym, days, decal=0):
                     live.append(dict(info, état="divergence confirmée : acheter à l'ouverture", prix=c[-1])); done = True; break
                 E = o[f]
                 S = _stop(E, l[p2], var)
-                X = _trade(o, h, l, f, E, S, E * (1 + TRAIL[var]) if var in TRAIL else None)
+                exf = None
+                if var in EXITS:
+                    a_ = EXITS[var][0]
+                    if a_ == "sx":
+                        exf = sortie(p1, p2, k0)
+                    else:                                         # 1re bougie qui ouvre NN h (ou plus) après l'achat
+                        exf = (int(idx.searchsorted(idx[f] + pd.Timedelta(hours=int(a_[1:])))), "limite de temps")
+                X = _trade(o, h, l, f, E, S, E * (1 + TRAIL[var]) if var in TRAIL else None, exf)
                 risk = -_net(S, E)                            # perte nette au stop, en %
                 r = dict(info, t=idx[f], E=E, S=S, risque=risk)
                 for t, x in X.items():
                     k = _k(t)
                     # durée en heures, de l'ouverture de l'achat à la clôture de la bougie de sortie (heures réelles)
-                    r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = ((x[0], x[1], (idx[x[2]] - idx[f]).total_seconds() / 3600 + 0.25) if x
+                    r[f"r{k}"], r[f"m{k}"], r[f"d{k}"] = ((x[0], x[1], (idx[x[2]] - idx[f]).total_seconds() / 3600
+                                                           + (0 if x[1] in ("sortie anticipée", "limite de temps") else 0.25)) if x
                                                           else (np.nan, "en cours", np.nan))
                     r[f"e{k}"] = r[f"r{k}"] / risk * 10            # € pour 10 € risqués
                     if x:
@@ -379,19 +442,23 @@ def _coin(sym, days, decal=0):
 
 
 def top(n=TOP_N):
-    """Les n plus grosses cryptos par capitalisation (CoinGecko, repli CoinPaprika, puis top n par volume Binance/OKX).
-    Sans stablecoins, tokens emballés ni actions tokenisées. Renvoie (liste, source)."""
+    """Les n plus grosses cryptos par capitalisation (CoinGecko, repli CoinPaprika, puis top n par volume Binance/OKX),
+    sans BTC ni ETH (pas tradées). Sans stablecoins, tokens emballés ni actions tokenisées. Renvoie (liste, source)."""
+    k = n + len(NO_TRADE)
     try:
-        M, src = data.market_caps(n)
-        return list(dict.fromkeys(M.crypto)), f"top {n} par capitalisation ({src})"
+        M, src = data.market_caps(k)
+        L, lab = list(dict.fromkeys(M.crypto)), f"capitalisation ({src})"
     except Exception:
-        U = data.universe(n)
-        return list(dict.fromkeys(U.crypto)), f"top {n} par volume 24 h ({U.source.iat[0]}) : capitalisation indisponible"
+        U = data.universe(k)
+        L, lab = list(dict.fromkeys(U.crypto)), f"volume 24 h ({U.source.iat[0]}) : capitalisation indisponible"
+    L = [x for x in L if x not in NO_TRADE][:n]
+    return L, f"top {n} par {lab}, sans {' ni '.join(NO_TRADE)}"
 
 
 def scan(syms, workers=8, progress=None):
     """État actuel de chaque crypto dans la méthode (10 jours de bougies 15 min suffisent). Renvoie (états triés, sans données)."""
-    out, miss = [], []
+    out, miss = [], [f"{s} (pas tradée)" for s in syms if s in NO_TRADE]
+    syms = [s for s in syms if s not in NO_TRADE]
     with ThreadPoolExecutor(workers) as pool:
         futs = [(s, pool.submit(_coin, s, 10)) for s in syms]
         for i, (s, fu) in enumerate(futs):
@@ -419,8 +486,13 @@ def exit_time(r):
 def run(syms, days=DAYS, progress=None, workers=6, decal=0):
     """Renvoie (trades, à surveiller, cryptos sans données, historique en jours, schémas des perdants tirés au hasard)."""
     parts, live, miss, hist, done, dfs = [], [], [], {}, 0, {}
+    miss += [f"{s} (pas tradée : BTC sert seulement de référence de marché)" if s == "BTC" else f"{s} (pas tradée)"
+             for s in syms if s in NO_TRADE]
+    syms = [s for s in syms if s not in NO_TRADE]
+    btc = _btc_ref(days, decal)
+    if btc is None: miss.append("BTC (référence de marché indisponible : pas de contexte BTC)")
     with ThreadPoolExecutor(workers) as pool:
-        futs = [(s, pool.submit(_coin, s, days, decal)) for s in syms]
+        futs = [(s, pool.submit(_coin, s, days, decal, btc)) for s in syms]
         for s, fu in futs:
             try:
                 out = fu.result()
@@ -431,7 +503,7 @@ def run(syms, days=DAYS, progress=None, workers=6, decal=0):
                 pass
             else:
                 if len(out[0]): parts.append(out[0])
-                live += out[1]; hist[s] = out[2]; dfs[s] = out[3]
+                live += out[1]; hist[s] = out[2]; dfs[s] = out[3].astype("float32")   # mémoire : 100 cryptos × 1 an
             done += 1
             if progress: progress(done, len(futs))
     T = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
@@ -600,6 +672,28 @@ def report(V, live, miss, hist):
             fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
             L.append(f"   {flag} +{_p(t)} % (il faut {be(t, DT[var][2]):.0f} %) : A {fa} · B {fb} · durée médiane {X[f'd{k}'].median():.0f} h")
             if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
+    # sorties anticipées et limites de temps (achat au creux 2 comme la base)
+    L += ["", "SORTIE SI LA DIVERGENCE ÉCHOUE, LIMITE DE TEMPS (achat au creux 2 ; € par trade pour 10 € risqués, frais compris). "
+              "« Divergence qui échoue » : dans les 4 h après le creux 2, une bougie 15 min clôture sous le creux 2 avant que le RSI 15 min "
+              "casse sa droite (2 derniers sommets), ou la droite n'est pas cassée au bout de 4 h → vente au marché à l'ouverture suivante. "
+              "« Limite de temps » : vente au marché au bout de 12, 24 ou 48 h si ni l'objectif ni le stop n'est touché."]
+    for var in EXITS:
+        X = V[V["var"] == var]
+        if not len(X): L.append(f"• {VARS[var]} : aucun trade"); continue
+        L.append(f"{VARS[var]} · {len(X)} trades")
+        for t in TARGETS:
+            k = _k(t)
+            A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
+            ok = A["n"] >= MIN_N and B["n"] >= MIN_N
+            flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            tests[var, t] = flag
+            fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants)" if A["n"] else "pas de trade"
+            fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
+            mot = X[f"m{k}"].value_counts(normalize=True) * 100
+            fx = mot.get("sortie anticipée", 0) + mot.get("limite de temps", 0)
+            L.append(f"   {flag} +{_p(t)} % : A {fa} · B {fb} · sorties : objectif {mot.get('objectif', 0):.0f} %, stop {mot.get('stop', 0):.0f} %, "
+                     f"vente anticipée {fx:.0f} % · durée médiane {_dur(X[f'd{k}'].median())}")
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm, bvf = var, t, A["m"], flag
     if "cas1" in T:
         L += ["", "LES DIVERGENCES QUI NE CASSENT PAS LA DROITE FINISSENT-ELLES AU STOP ? (achat au creux 2 ; « cassure » = le RSI "
                   "15 min clôture au-dessus de la droite dans les 4 h, avant que le prix clôture sous le creux 2 ; on regarde ce que la "
@@ -635,6 +729,20 @@ def report(V, live, miss, hist):
         L.append(_grp(fl, z, X, col))
     nv = int(T.vol.isna().sum())
     if nv: L.append(f"   ({nv} trade{'s' if nv > 1 else ''} sans volume de référence : début d'historique)")
+    if "vs_btc" in T and T.vs_btc.notna().any():
+        L += ["", f"CONTEXTE BTC à la clôture du creux 2 (objectif +{best * 100:.0f} %, version de base) : variation 24 h de la crypto "
+                  "moins celle de BTC, et RSI 1 h de BTC"]
+        T["_b"] = pd.cut(T.vs_btc, [-np.inf, -5, 0, 5, np.inf], right=False,
+                         labels=["plus faible que BTC de 5 points ou plus", "plus faible de 0 à 5 points",
+                                 "plus forte de 0 à 5 points", "plus forte que BTC de 5 points ou plus"])
+        T["_b30"] = T.btc30.map({True: "BTC aussi sous 30 en RSI 1 h", False: "BTC pas sous 30 (chute propre à la crypto)"})
+        for g in ("_b", "_b30"):
+            for z, X in T.groupby(g, observed=True):
+                A, B = _agg(X[X["période"] == "A"], col), _agg(X[X["période"] == "B"], col)
+                fl = "✅ " if A["n"] >= MIN_N and B["n"] >= MIN_N and A["m"] > 0 and B["m"] > 0 else "• "
+                L.append(_grp(fl, z, X, col))
+        nb = int(T.vs_btc.isna().sum())
+        if nb: L.append(f"   ({nb} trade{'s' if nb > 1 else ''} sans comparaison avec BTC : bougies manquantes)")
     L += ["", f"PAR CRYPTO (objectif +{best * 100:.0f} %, toute la période)"]
     for s, X in sorted(T.groupby("crypto"), key=lambda x: -x[1][col].mean()):
         g = _agg(X, col)
