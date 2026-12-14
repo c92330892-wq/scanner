@@ -18,6 +18,7 @@ Variantes (les mêmes règles, simulées séparément) :
 - « creux » : stop 0,3 % sous le 2e creux au lieu de −5 %, mais toujours entre −1 % et −5 % du prix d'achat.
 - objectifs courts (+1 / +1,5 / +2 / +3 %) avec des stops fixes −2 / −3 / −4 % (et −5 % de la base) ;
 - stop suiveur : −1 % au départ, remonté à −0,5 %, 0 % ou +0,5 % dès que le prix touche +0,5 %.
+- cassure de la droite de tendance baissière du RSI 15 min (voir DT), stop −5 %.
 Comparaison en € pour 10 € risqués : la taille de position est choisie pour perdre 10 € au stop (frais compris)."""
 import numpy as np
 import pandas as pd
@@ -26,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 14
+VERSION = 15
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -55,6 +56,15 @@ SFIX = {"s2": 0.02, "s3": 0.03, "s4": 0.04}
 TRAIL0, TRIG = 0.01, 0.005
 TRAIL = {"tr-05": -0.005, "tr0": 0.0, "tr+05": 0.005}
 VARS.update({k: f"stop −1 %, remonté à {v * 100:+g} % dès +0,5 %".replace("+0 %", "0 %").replace(".", ",") for k, v in TRAIL.items()})
+# cassure de la droite de tendance baissière du RSI 15 min (droite tracée par 2 sommets du RSI, le 2e plus bas)
+#  tracé « 1 » : plus haut RSI des 4 h avant le creux 1 → plus haut RSI entre les 2 creux
+#  tracé « 2 » : plus haut RSI depuis le début de l'heure du signal 1 h (jusqu'au creux 1) → plus haut RSI entre les 2 creux
+#  entrée « c » : achat à la clôture de la 1re bougie dont le RSI clôture au-dessus de la droite, au plus 4 h après le creux 2,
+#                 annulé si le prix clôture sous le creux 2 avant ; « d » : achat au creux 2 seulement si son RSI est déjà au-dessus
+DT = {"dt1c": (1, "c"), "dt1d": (1, "d"), "dt2c": (2, "c"), "dt2d": (2, "d")}
+_DTL = {1: "droite des 2 derniers sommets", 2: "droite depuis le plus haut du signal",
+        "c": "achat à la cassure (≤ 4 h après le creux 2)", "d": "achat au creux 2 seulement s'il est déjà au-dessus"}
+VARS.update({k: f"{_DTL[a]}, {_DTL[b]}" for k, (a, b) in DT.items()})
 DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, ETH, BTC, XRP, LTC, LINK, QNT"
 
 
@@ -172,6 +182,27 @@ def _coin(sym, days, decal=0):
             if m <= c[i] or rm > RSI_ENTRE: break            # plus bas entre les deux, ou RSI parti au-dessus de 50
         _dv[i, lo] = best
         return best
+    def droite(p1, p2, k0, mode):
+        """Droite de tendance baissière du RSI 15 min, connue à la clôture du creux 2 : fonction q -> valeur, ou None
+        si le 2e sommet n'est pas plus bas que le 1er (pas de tendance baissière)."""
+        a0 = max(p1 - GAP[1], 0) if mode == 1 else max(k0 - 4, 0)
+        if a0 >= p1 or p2 - p1 < 2 or np.isnan(r15[a0:p1]).all() or np.isnan(r15[p1 + 1:p2]).all(): return None
+        pa = a0 + int(np.nanargmax(r15[a0:p1]))
+        pb = p1 + 1 + int(np.nanargmax(r15[p1 + 1:p2]))
+        ra, rb = r15[pa], r15[pb]
+        if not (np.isfinite(ra) and np.isfinite(rb) and rb < ra): return None
+        return lambda q: ra + (rb - ra) * (q - pa) / (pb - pa)
+
+    def cassure(p1, p2, k0, mode, how):
+        """Bougie de la cassure (RSI 15 min qui clôture au-dessus de la droite), -1 si pas de cassure, None si pas de droite."""
+        ln = droite(p1, p2, k0, mode)
+        if ln is None: return None
+        if how == "d": return p2 if r15[p2] > ln(p2) else -1
+        for q in range(p2, min(p2 + GAP[1], n - 1) + 1):
+            if q > p2 and c[q] < c[p2]: return -1         # le prix clôture sous le creux 2 : divergence cassée
+            if r15[q] > ln(q): return q
+        return -2 if p2 + GAP[1] > n - 1 else -1          # -2 : fin des données avant la fin des 4 h (on ne sait pas encore)
+
     # tendance de fond : clôture journalière > moyenne 200 j, connue à la clôture du jour (index = ouverture)
     try:
         dd, _ = data.candles(sym, "1d", days + decal + 260, fetchers=fx)
@@ -202,11 +233,16 @@ def _coin(sym, days, decal=0):
             done = False
             # creux 2 : bougies clôturées après la clôture de l'heure du signal (k0 - 1 clôture à t0), dans les 48 h
             for p2 in range(max(k0 - 1, 1), kend - 1 if kend < n else n):
-                if p2 + 1 <= busy_until: continue                # déjà en position sur cette crypto
+                if p2 + 1 <= busy_until: continue                # déjà en position sur cette crypto (au plus tard f = p2 + 1)
                 if not np.isfinite(r15[p2]): continue
                 p1 = div_at(p2, k0, rid)
                 if p1 < 0: continue
                 f = p2 + 1                                        # achat à l'ouverture qui suit la clôture du creux 2
+                cb = None
+                if var in DT:                                     # attendre la cassure de la droite du RSI 15 min
+                    cb = cassure(p1, p2, k0, *DT[var])
+                    if cb is None or cb < 0: continue
+                    f = cb + 1
                 tconf = idx[p2] + pd.Timedelta(minutes=15)        # clôture de la bougie du creux 2
                 if "tend" in var and not up_at(tconf): continue
                 m = (known >= t0) & (known <= tconf)
@@ -216,6 +252,12 @@ def _coin(sym, days, decal=0):
                 info = dict(crypto=sym, signal=t0, creux1=idx[p1], prix1=c[p1], rsi1=r15[p1], creux2=idx[p2], prix2=c[p2], bas2=l[p2], rsi2=r15[p2],
                             rsi1h_min=rmin, rsi1h_sig=r1v[rid], rsi1h_c1=_r1_at(idx[p1]),
                             vol=vol, var=var, tend=up_at(tconf))
+                if cb is not None: info.update(cassure=idx[cb], rsi_cas=r15[cb])
+                if var == "base":                                 # pour l'analyse : cette divergence a-t-elle cassé la droite ?
+                    for md in (1, 2):
+                        q = cassure(p1, p2, k0, md, "c")
+                        info[f"cas{md}"] = ("pas de droite baissière" if q is None else "cassure" if q >= 0
+                                             else "pas de cassure" if q == -1 else "pas encore")
                 if f >= n:
                     live.append(dict(info, état="divergence confirmée : acheter à l'ouverture", prix=c[-1])); done = True; break
                 E = o[f]
@@ -481,7 +523,7 @@ def report(V, live, miss, hist):
     L += ["", "VARIANTES (€ gagnés ou perdus par trade pour 10 € risqués, frais compris ; ✅ = positif sur A et B, ⭐ = B positif même au bas de la marge)"]
     bv, bvt, bvm = None, best, -1e9
     for var, lab in VARS.items():
-        if var in SFIX or var in TRAIL: continue
+        if var in SFIX or var in TRAIL or var in DT: continue
         X = V[V["var"] == var]
         if not len(X): L.append(f"• {lab} : aucun trade"); continue
         rk = X.risque.median()
@@ -534,6 +576,37 @@ def report(V, live, miss, hist):
             L.append(f"   {flag} +{_p(t)} % : A {fa} · B {fb} · sorties : objectif {mot.get('objectif', 0):.0f} %, "
                      f"stop remonté {mot.get('stop suiveur', 0):.0f} %, stop −1 % {mot.get('stop', 0):.0f} % · durée médiane {X[f'd{k}'].median():.0f} h")
             if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+    # cassure de la droite de tendance baissière du RSI 15 min
+    L += ["", "CASSURE DE LA DROITE DE TENDANCE BAISSIÈRE DU RSI 15 MIN (stop −5 %, toutes tendances ; € par trade pour 10 € risqués, "
+              "frais compris). Droite = 2 sommets du RSI 15 min, le 2e plus bas : « 2 derniers sommets » = plus haut RSI des 4 h avant le "
+              "creux 1 → plus haut RSI entre les 2 creux ; « depuis le plus haut du signal » = plus haut RSI depuis le début de l'heure "
+              "1 h sous 30 jusqu'au creux 1 → plus haut RSI entre les 2 creux. Cassure = une bougie 15 min dont le RSI clôture au-dessus "
+              "de la droite ; achat à l'ouverture suivante. Pas de droite baissière (2e sommet pas plus bas) = pas de trade."]
+    for var in DT:
+        X = V[V["var"] == var]
+        if not len(X): L.append(f"• {VARS[var]} : aucun trade"); continue
+        L.append(f"{VARS[var]} · {len(X)} trades")
+        for t in TARGETS:
+            k = _k(t)
+            A, B = _agg(X[X["période"] == "A"], f"e{k}"), _agg(X[X["période"] == "B"], f"e{k}")
+            ok = A["n"] >= MIN_N and B["n"] >= MIN_N
+            flag = "⭐" if ok and A["m"] > 0 and B["m"] - B["marge"] > 0 else "✅" if ok and A["m"] > 0 and B["m"] > 0 else "•"
+            fa = f"{A['m']:+.2f} € ({A['win']:.0f} % gagnants)" if A["n"] else "pas de trade"
+            fb = f"{B['m']:+.2f} ± {B['marge']:.2f} € ({B['win']:.0f} % gagnants, {B['n']})" if B["n"] else "pas de trade"
+            L.append(f"   {flag} +{_p(t)} % (il faut {be(t):.0f} %) : A {fa} · B {fb} · durée médiane {X[f'd{k}'].median():.0f} h")
+            if flag != "•" and A["m"] > bvm: bv, bvt, bvm = var, t, A["m"]
+    if "cas1" in T:
+        L += ["", "LES DIVERGENCES QUI NE CASSENT PAS LA DROITE FINISSENT-ELLES AU STOP ? (version de base : achat au creux 2, stop −5 % ; "
+                  "« cassure » = le RSI 15 min clôture au-dessus de la droite dans les 4 h, avant que le prix clôture sous le creux 2 ; "
+                  "on regarde ce que la divergence a fait APRÈS l'achat, pour comprendre, pas pour décider)"]
+        for md, lab in ((1, "2 derniers sommets"), (2, "depuis le plus haut du signal")):
+            L.append(f"Droite « {lab} » (objectif +2 %)")
+            for z in ("cassure", "pas de cassure", "pas de droite baissière"):
+                X = T[T[f"cas{md}"] == z]
+                if not len(X): L.append(f"   • {z} : aucun trade"); continue
+                fin_ = X["m2"].isin(["stop", "objectif"])
+                st = (X["m2"] == "stop").sum() / fin_.sum() * 100 if fin_.any() else np.nan
+                L.append(f"   • {z} : {len(X)} trade{'s' if len(X) > 1 else ''}, {st:.0f} % finis au stop · " + _grp("", "résultat", X, "r2"))
     if bv: L.append(f"→ Retenue (positive sur A et B, la meilleure sur A) : {VARS[bv]}, objectif +{_p(bvt)} %.")
     else: L.append("→ Aucune variante n'est positive à la fois sur A et sur B : ne pas trader ce signal.")
     L += ["", f"PLUS LE RSI 1 H EST BAS, MIEUX C'EST ? (objectif +{best * 100:.0f} %, choisi sur A)"]
