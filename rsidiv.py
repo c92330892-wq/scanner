@@ -596,7 +596,7 @@ def report(V, live, miss, hist):
     L += ["", "VARIANTES (€ gagnés ou perdus par trade pour 10 € risqués, frais compris ; ✅ = positif sur A et B, ⭐ = B positif même au bas de la marge)"]
     bv, bvt, bvm, bvf, tests = None, best, -1e9, "", {}
     for var, lab in VARS.items():
-        if var in SFIX or var in TRAIL or var in DT: continue
+        if var in SFIX or var in TRAIL or var in DT or var in EXITS: continue
         X = V[V["var"] == var]
         if not len(X): L.append(f"• {lab} : aucun trade"); continue
         rk = X.risque.median()
