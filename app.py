@@ -170,14 +170,15 @@ with tab7:
     rs_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_N} (capitalisation, sans BTC ni ETH)", "Ma liste"], horizontal=True, key="rs_mode")
     rs_list = st.text_input("Ma liste", value=rsidiv.SCAN_DEFAULT, key="rs_list") if rs_mode == "Ma liste" else None
     if st.button("📡 Scanner maintenant", key="rs_go", width="stretch"):
-        bar = st.progress(0.0, "Liste des cryptos…" + (f" (top {rsidiv.TOP_N} : 2 à 4 minutes)" if rs_list is None else ""))
+        bar = st.progress(0.0, "Liste des cryptos…" + (f" (top {rsidiv.TOP_N} : 4 à 8 minutes)" if rs_list is None else ""))
         try:
             if rs_list is None:
                 syms_, src_ = rsidiv.top()
             else:
                 syms_, src_ = data.parse_list(rs_list), "ma liste"
             S_, M_ = rsidiv.scan(syms_, progress=lambda f, t: bar.progress(min(f, 1.0), t))
-            st.session_state.res_rs = dict(S=S_, miss=M_, v=rsidiv.VERSION, src=src_, n=len(syms_))
+            st.session_state.res_rs = dict(S=S_, miss=M_, v=rsidiv.VERSION, src=src_, n=len(syms_),
+                                           rang={s: i + 1 for i, s in enumerate(syms_)} if rs_list is None else {})
         except Exception as e:
             st.error(str(e)); st.session_state.res_rs = None
         bar.empty()
@@ -196,6 +197,10 @@ with tab7:
             if not len(F_):
                 st.caption(f"Aucune crypto en signal avec une chute d'au moins {rsidiv.CHUTE} % en 24 h pour l'instant.")
             for x in F_.itertuples():
+                rg_ = RS.get("rang", {}).get(x.crypto, 0)
+                if rg_ > rsidiv.TOP_OK:
+                    st.caption(f"⚠️ {x.crypto} : rang {rg_}, hors du top {rsidiv.TOP_OK} où la règle a été testée (petite crypto : écart "
+                               "achat / vente plus large, souvent absente des plateformes MiCA) : papier seulement.")
                 seuil = getattr(x, "haut24", np.nan) * (1 - rsidiv.CHUTE / 100)
                 if x.code == 1:
                     st.markdown(f"🟢 **{x.crypto}** : acheter maintenant ≈ **{x.prix:.6g}** (chute 24 h {x.chute:+.0f} %) · stop −5 % = "
@@ -810,10 +815,10 @@ with tab6:
                "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, un stop suiveur (−1 %, remonté dès +0,5 %), l'achat à la cassure de la droite de tendance baissière du RSI 15 min (stop −5 % ou −3 %), "
                "la vente si la divergence échoue ou au bout de 12 / 24 / 48 h, et le contexte BTC (BTC et ETH ne sont pas tradées). "
                "1 an de bougies 15 min (les 12 derniers mois, ou les 12 d'avant en contrôle), 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes pour 15 cryptos, 10 à 20 minutes pour le top 100, 20 à 40 minutes pour le top 200.")
-    rd_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "201 à 300", "Ma liste"], index=1,
+    rd_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "201 à 300", "301 à 500", "Ma liste"], index=1,
                        horizontal=True, key="rd_mode",
                        help="Plus de cryptos = plus de petites cryptos, qui chutent et rebondissent plus fort. Top 200 : 20 à 40 minutes, "
-                            "top 300 : jusqu'à 1 heure. « 201 à 300 » : seulement les cryptos que le top 200 n'a pas vues (pour confirmer une règle). "
+                            "top 300 : jusqu'à 1 heure. « 201 à 300 » : seulement les cryptos que le top 200 n'a pas vues (pour confirmer une règle). « 301 à 500 » : les cryptos que le scan surveille en plus, jamais testées (2 à 3 fois plus long que 201 à 300). "
                             "Garde l'écran allumé pendant le test.")
     rd_list = st.text_input("Ma liste", value=rsidiv.DEFAULT, key="rd_list") if rd_mode == "Ma liste" else None
     rd_tf = st.radio("Divergence en", ["15 min", "30 min"], horizontal=True, key="rd_tf",
@@ -829,6 +834,7 @@ with tab6:
             dec_ = 365 if rd_per.startswith("12 mois d'avant") else 0
             if rd_list is not None: syms_ = data.parse_list(rd_list)
             elif rd_mode == "201 à 300": syms_ = rsidiv.top(300)[0][200:]
+            elif rd_mode == "301 à 500": syms_ = rsidiv.top(500)[0][300:]
             else: syms_ = rsidiv.top(int(rd_mode.split()[1]))[0]
             tf_ = int(rd_tf.split()[0])
             T_, live_, miss_, hist_, ex_ = rsidiv.run(syms_, decal=dec_, tf=tf_,

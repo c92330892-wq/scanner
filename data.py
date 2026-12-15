@@ -126,7 +126,8 @@ def market_caps(n=200):
     """Top n cryptos par capitalisation : rang, crypto, nom, prix, market cap $, var 1 h % et 24 h % (sans stablecoins
     ni tokens « emballés » / stakés, qui doublonnent BTC, ETH…). Renvoie (DataFrame, source)."""
     rows, src = [], None
-    for page in (1, 2) if n > 200 else (1,):
+    # 250 par page ; +25 % de marge pour les stablecoins / tokens emballés retirés ensuite (top 500 : 3 pages)
+    for page in range(1, 2 if n <= 200 else min(4, -(-int(n * 1.25) // 250)) + 1):
         j, st = get_json("https://api.coingecko.com/api/v3/coins/markets",
                          dict(vs_currency="usd", order="market_cap_desc", per_page=250, page=page,
                               price_change_percentage="1h,24h"), timeout=20)

@@ -41,7 +41,8 @@ TOL = 0.005           # creux 2 : clôture au plus 0,5 % au-dessus de celle du c
 RSI_ENTRE = 50        # entre les deux creux, le RSI 15 min ne dépasse pas 50
 PROCHE = 35           # scan : RSI 1 h jusqu'à 35 = « proche » du signal
 SCAN_DEFAULT = "QNT, LINK, ARB, PLUME, TAO, AVAX, AERO"
-TOP_N = 300                 # scan : top 300 par capitalisation (l'univers où la règle grosse chute a été vérifiée)
+TOP_N = 500                 # scan : top 500 par capitalisation
+TOP_OK = 300                # la règle grosse chute n'a été vérifiée que sur le top 300
 RSI_ECART = 3         # RSI 15 min au creux 2 : au moins 3 points au-dessus de celui du creux 1
 RSI_C1 = 30           # RSI 15 min au creux 1 : en survente
 MIN_N = 30
