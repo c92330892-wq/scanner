@@ -354,7 +354,7 @@ def top(n=TOP_N):
         U = data.universe(k)
         L, lab = list(dict.fromkeys(U.crypto)), f"volume 24 h ({U.source.iat[0]}) : capitalisation indisponible"
     L = [x for x in L if x not in NO_TRADE][:n]
-    return L, f"top {n} par {lab}, sans {' ni '.join(NO_TRADE)}"
+    return L, f"top {n} par {lab}, sans {' ni '.join(NO_TRADE)}" + (f" (seulement {len(L)} reçues)" if len(L) < n else "")
 
 
 def scan(syms, workers=8, progress=None):

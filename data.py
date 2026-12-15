@@ -133,17 +133,28 @@ def market_caps(n=200):
     """Top n cryptos par capitalisation : rang, crypto, nom, prix, market cap $, var 1 h % et 24 h % (sans stablecoins
     ni tokens « emballés » / stakés, qui doublonnent BTC, ETH…). Renvoie (DataFrame, source)."""
     rows, src = [], None
-    # 250 par page ; +25 % de marge pour les stablecoins / tokens emballés retirés ensuite (top 500 : 3 pages)
-    for page in range(1, 2 if n <= 200 else min(4, -(-int(n * 1.25) // 250)) + 1):
-        j, st = get_json("https://api.coingecko.com/api/v3/coins/markets",
-                         dict(vs_currency="usd", order="market_cap_desc", per_page=250, page=page,
-                              price_change_percentage="1h,24h"), timeout=20)
+
+    def _ok(rs):                                   # cryptos gardées (sans stablecoins, emballés, produits non crypto)
+        d = pd.DataFrame(rs, columns=["rang", "crypto", "nom", "prix", "market cap $", "1 h", "24 h"])
+        mc = pd.to_numeric(d["market cap $"], errors="coerce")
+        return d[(mc > 0) & ~d.crypto.map(excluded) & ~d.nom.fillna("").str.contains(NOT_COIN)].crypto.nunique()
+    # 250 par page, autant de pages qu'il faut pour garder n cryptos après les exclusions (6 pages au plus). CoinGecko limite
+    # les requêtes : une page refusée est redemandée après 15 puis 30 s (sinon la liste serait coupée sans le dire)
+    for page in range(1, 7):
+        for att in range(3):
+            j, st = get_json("https://api.coingecko.com/api/v3/coins/markets",
+                             dict(vs_currency="usd", order="market_cap_desc", per_page=250, page=page,
+                                  price_change_percentage="1h,24h"), timeout=20)
+            if isinstance(j, list) or page == 1: break      # page 1 refusée : repli CoinPaprika tout de suite
+            if att < 2: time.sleep(15 * (att + 1))
         if not isinstance(j, list) or not j: break
         src = "CoinGecko"
         for x in j:
             rows.append((x.get("market_cap_rank"), str(x.get("symbol", "")).upper(), x.get("name", ""), x.get("current_price"),
                          x.get("market_cap"), x.get("price_change_percentage_1h_in_currency"),
                          x.get("price_change_percentage_24h_in_currency", x.get("price_change_percentage_24h"))))
+        if _ok(rows) >= n: break
+        time.sleep(1.5)
     if not rows:
         j, st = get_json("https://api.coinpaprika.com/v1/tickers", dict(quotes="USD"), timeout=25)
         if isinstance(j, list) and j:

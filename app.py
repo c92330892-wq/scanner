@@ -515,9 +515,13 @@ with tab6:
         try:
             dec_ = 365 if rd_per.startswith("12 mois d'avant") else 0
             if rd_list is not None: syms_ = data.parse_list(rd_list)
-            elif rd_mode == "201 à 300": syms_ = rsidiv.top(300)[0][200:]
-            elif rd_mode == "301 à 500": syms_ = rsidiv.top(500)[0][300:]
-            else: syms_ = rsidiv.top(int(rd_mode.split()[1]))[0]
+            else:
+                hi_ = {"201 à 300": 300, "301 à 500": 500}.get(rd_mode) or int(rd_mode.split()[1])
+                all_ = rsidiv.top(hi_)[0]
+                if len(all_) < hi_:                     # liste coupée (CoinGecko) : le test ne serait pas celui demandé
+                    raise ValueError(f"Liste incomplète : {len(all_)} cryptos reçues au lieu de {hi_} (CoinGecko limite les "
+                                     "requêtes). Relance dans une minute.")
+                syms_ = all_[{"201 à 300": 200, "301 à 500": 300}.get(rd_mode, 0):]
             tf_ = int(rd_tf.split()[0])
             T_, live_, miss_, hist_ = rsidiv.run(syms_, decal=dec_, tf=tf_,
                                                  progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
