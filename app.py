@@ -1,17 +1,15 @@
 """Appli Streamlit : scanner combiné, analyse d'une crypto, plan de sortie. Données publiques, aucune clé."""
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv, crash
-import analyse as an
+import data, setups, lecture, monsetup, flows, perf, precurseurs, combos, macro, narratifs, pumps, etude, rsidiv
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv, crash, an):
+for _m in (data, setups, lecture, monsetup, flows, perf, precurseurs, macro, combos, narratifs, pumps, etude, rsidiv):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -35,64 +33,10 @@ def tv(sym):
     return f"[{sym}](https://www.tradingview.com/chart/?symbol=BINANCE:{sym}USDT)"
 
 
-def chart(df, lines=(), n=160, title="", key=None):
-    d = df.tail(n)
-    fig = go.Figure(go.Candlestick(x=d.index.tz_convert(TZ), open=d.open, high=d.high, low=d.low, close=d.close, name="prix",
-                                   increasing_line_color="#16a34a", decreasing_line_color="#dc2626"))
-    for p, c in COL.items():
-        if f"EMA{p}" in d:
-            fig.add_trace(go.Scatter(x=d.index.tz_convert(TZ), y=d[f"EMA{p}"], name=f"EMA{p}", line=dict(color=c, width=1.4)))
-    for y, lab, c in lines:
-        if y and np.isfinite(y):
-            fig.add_hline(y=y, line=dict(color=c, dash="dash", width=1), annotation_text=lab, annotation_position="top left")
-    fig.update_layout(height=380, margin=dict(l=0, r=0, t=30, b=0), title=title, xaxis_rangeslider_visible=False,
-                      legend=dict(orientation="h", y=-0.12), hovermode="x unified")
-    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False}, key=key)
-
-
-def pos_flat(pos):
-    st.markdown("**🧲 Positions (futures, spot, Corée)**")
-    for v in pos.get("verdict", []): st.markdown("• " + v)
-    for f in pos.get("facts", []): st.markdown(f)
-    if pos.get("status"):
-        ok = sum(s == "✅" for s in pos["status"].values())
-        st.caption(f"Sources : {ok}/{len(pos['status'])} ont répondu")
-
-
-def news_flat(nw, n=6):
-    if nw is None or not len(nw):
-        st.caption("📰 Aucune actualité trouvée sur 7 jours."); return
-    st.markdown(f"**📰 Actualité** ({len(nw)} articles sur 7 j)")
-    for _, r in nw.head(n).iterrows():
-        d = r.date.tz_convert(TZ).strftime("%d/%m %H:%M") if pd.notna(r.date) else ""
-        ic = "🟢" if r.ton > 0 else "🔴" if r.ton < 0 else "⚪"
-        st.markdown(f"{ic} {d} · [{r.titre}]({r.lien}) · *{r.source}*")
-
-
-def why(pros, cons, k=2):
-    """Une ligne : les 2 meilleurs arguments pour et contre."""
-    parts = [f"✅ {x}" for x in pros[:k]] + [f"⚠️ {x}" for x in cons[:k]]
-    if parts: st.markdown("<br>".join(parts), unsafe_allow_html=True)
-
-
 def kv(items):
     """Petits blocs chiffrés côte à côte (lisibles sur téléphone)."""
     cells = "".join(f"<div><span>{k}</span><b>{v}</b><span>{sub}</span></div>" for k, v, sub in items)
     st.markdown(f"<div class='kv'>{cells}</div>", unsafe_allow_html=True)
-
-
-def pros_cons(pros, cons):
-    if pros: st.markdown("**Pour** : " + " · ".join(pros))
-    if cons: st.markdown("**Contre** : " + " · ".join(cons))
-
-
-def _analyse_from(sym):
-    """Lance l'analyse d'une crypto depuis une autre page (le champ de l'onglet Analyse suit)."""
-    st.session_state.an_sym = sym; st.session_state.last_sym = sym; st.session_state.an_from_mc = sym
-    try:
-        st.session_state.res_an = an.analyse(sym)
-    except Exception as e:
-        st.session_state.res_an = None; st.session_state.an_err = f"{sym} : {e}"
 
 
 MY_DEFAULT = "NEAR, UNI, BCH, QNT, SOL, TAO, PLUME, ARB, AERO, ZEC"
@@ -104,54 +48,8 @@ with st.expander(f"📋 Ma liste de cryptos ({len(data.parse_list(st.session_sta
 MY = data.parse_list(st.session_state.get("my_list", MY_DEFAULT))
 ML = "ma liste"
 
-def _rd_chart(r, d, i, tf=15):
-    """Schéma d'un trade du test RSI + divergence : bougies et RSI de la divergence (15 ou 30 min), avec signal, creux, achat, stop, objectif."""
-    from plotly.subplots import make_subplots
-    tz = rsidiv.TZ
-    ts = rsidiv.exit_time(r)
-    d = d.copy(); d.index = d.index.tz_convert(tz)
-    pas = f"{tf} min"
-    if len(d) > 480:                                       # trade long : bougies 1 h pour rester lisible
-        ag = {"open": "first", "high": "max", "low": "min", "close": "last", "rsi": "last"}
-        if "rsi1h" in d: ag["rsi1h"] = "last"
-        d = d.resample("1h").agg(ag).dropna(subset=["close"]); pas = "1 h"
-    T0, T1 = r.t.tz_convert(tz), ts.tz_convert(tz)
-    c1, c2, sg = r.creux1.tz_convert(tz), r.creux2.tz_convert(tz), r.signal.tz_convert(tz)
-    hi = d[(d.index >= T0) & (d.index <= T1)]
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.7, 0.3], vertical_spacing=0.03)
-    fig.add_trace(go.Candlestick(x=d.index, open=d.open, high=d.high, low=d.low, close=d.close, name="prix",
-                                 increasing_line_color="#26a69a", decreasing_line_color="#ef5350"), row=1, col=1)
-    fig.add_vrect(x0=sg - pd.Timedelta(hours=1), x1=sg, fillcolor="#ef5350", opacity=0.12, line_width=0, row="all", col=1)
-    for y, col, dash, nm, at_ in ((r.E * 1.02, "#26a69a", "dash", "objectif +2 %", 0), (r.E, "#888", "dot", "achat", 1),
-                                  (r.S, "#ef5350", "dash", "stop −5 %", 0)):
-        fig.add_trace(go.Scatter(x=[T0, T1], y=[y, y], mode="lines+text", line=dict(color=col, dash=dash, width=1.5),
-                                 text=[nm, ""] if at_ == 0 else ["", nm], textposition="top right" if at_ == 0 else "top left",
-                                 textfont=dict(color=col, size=10), hoverinfo="skip"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=[c1, c2], y=[r.prix1, r.prix2], mode="lines+markers+text", text=["1", "2"],
-                             textposition=["bottom left", "bottom right"], textfont=dict(size=12), line=dict(color="#ff9800", width=2),
-                             marker=dict(size=10, color=["#2196f3", "#ff9800"])), row=1, col=1)
-    fig.add_trace(go.Scatter(x=[T0], y=[r.E], mode="markers", marker=dict(symbol="triangle-up", size=14, color="#2e7d32")), row=1, col=1)
-    fig.add_trace(go.Scatter(x=[T1], y=[r.S], mode="markers", marker=dict(symbol="x", size=13, color="#c62828")), row=1, col=1)
-    if len(hi):
-        fig.add_trace(go.Scatter(x=[hi.high.idxmax()], y=[hi.high.max()], mode="markers+text", text=[f"+{r.x2:.2f} %"],
-                                 textposition="top center", marker=dict(symbol="diamond", size=9, color="#7e57c2")), row=1, col=1)
-    fig.add_trace(go.Scatter(x=d.index, y=d.rsi, mode="lines", name=f"RSI {tf} min", line=dict(color="#7e57c2", width=1.3)), row=2, col=1)
-    if "rsi1h" in d:                                       # RSI 1 h : marches d'escalier, valeur connue à la clôture de chaque heure
-        fig.add_trace(go.Scatter(x=d.index, y=d.rsi1h, mode="lines", name="RSI 1 h", line=dict(color="#1565c0", width=2.2, shape="hv")),
-                      row=2, col=1)
-    fig.add_hline(y=30, line=dict(color="#999", dash="dot", width=1), row=2, col=1)
-    fig.add_trace(go.Scatter(x=[c1, c2], y=[r.rsi1, r.rsi2], mode="lines+markers", line=dict(color="#ff9800", width=2),
-                             marker=dict(size=9, color=["#2196f3", "#ff9800"])), row=2, col=1)
-    fig.update_layout(height=470, showlegend=False, margin=dict(l=45, r=10, t=45, b=30), xaxis_rangeslider_visible=False,
-                      title=dict(text=f"{i}. {r.crypto} · achat {T0:%d/%m/%y %H:%M}<br>stop touché {T1:%d/%m %H:%M} · bougies {pas}", font=dict(size=12)))
-    fig.add_annotation(text=f"<span style='color:#7e57c2'>RSI {tf} min</span> · <span style='color:#1565c0'><b>RSI 1 h</b></span>",
-                       xref="paper", yref="paper", x=0, y=0.29, showarrow=False, xanchor="left", font=dict(size=10))
-    fig.update_yaxes(title_text="RSI", title_font=dict(size=10), range=[0, 100], row=2, col=1)
-    fig.update_xaxes(tickformat="%d/%m %Hh", tickfont=dict(size=9))
-    return fig
 
-
-tab1, tab7, tab5, tab6, tab2, tab4 = st.tabs(["🔎 Scanner", "📡 Scan RSI", "📈 Marché", "💼 Stratégies", "📊 Analyse", "🧪 Vérifier"])
+tab1, tab7, tab5, tab6 = st.tabs(["🔎 Scanner", "📡 Scan RSI", "📈 Marché", "💼 Stratégies"])
 
 with tab7:
     st.markdown("**📡 Ma méthode : RSI 1 h sous 30 puis divergence haussière RSI 15 min**")
@@ -165,8 +63,7 @@ with tab7:
             "Environ +2 € pour 10 € risqués en moyenne dans les tests, mais fragile : **papier d'abord** (2 à 4 semaines), "
             "1 ou 2 positions à la fois au plus (un crash allume souvent 10 cryptos d'un coup : c'est un seul pari), et seulement "
             "des cryptos disponibles sur ta plateforme.")
-    st.caption("⚠️ Sans grosse chute, le même signal perd après frais (testé sur 500 cryptos et 2 ans) : les autres lignes sont là "
-               "pour information.")
+    st.caption("Seuls les signaux 🔥 sont affichés : sans grosse chute, le même signal perd après frais (testé sur 500 cryptos et 2 ans).")
     rs_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_N} (capitalisation, sans BTC ni ETH)", "Ma liste"], horizontal=True, key="rs_mode")
     rs_list = st.text_input("Ma liste", value=rsidiv.SCAN_DEFAULT, key="rs_list") if rs_mode == "Ma liste" else None
     if st.button("📡 Scanner maintenant", key="rs_go", width="stretch"):
@@ -212,26 +109,6 @@ with tab7:
                                 f"−{rsidiv.CHUTE} % depuis le plus haut des 24 h), puis vérifier le RSI 15 min (≥ {x.rsi_min:.0f} au minimum)  \n{x.état}")
                 else:
                     st.markdown(f"🟠 **{x.crypto}** (chute 24 h {x.chute:+.0f} %) : RSI 1 h sous 30, attendre la divergence 15 min  \n{x.état}")
-        titres = {1: "🟢 À acheter maintenant", 2: "🟡 Creux 1 formé : attendre le creux 2", 3: "🟠 RSI 1 h sous 30 : attendre le creux 1",
-                  4: "⚪ Proches du signal", 5: "Rien à signaler"}
-        for code_, G in S_.groupby("code", sort=True):
-            box = st.expander(f"{titres[code_]} ({len(G)})", expanded=code_ < 5)
-            if code_ == 5:      # le reste : une ligne compacte, du plus proche au plus loin du signal
-                box.markdown(" · ".join(f"{x.crypto} {x.rsi1h:.0f}" for x in G.itertuples()) + "  \n(crypto puis RSI 1 h)")
-                continue
-            for x in G.itertuples():
-                tnd = ("moins de 200 j d'historique" if x.tend is None or x.tend != x.tend else
-                       "au-dessus de sa moyenne 200 j" if x.tend else "sous sa moyenne 200 j")
-                ch_ = getattr(x, "chute", np.nan)
-                fire = ch_ == ch_ and ch_ <= -rsidiv.CHUTE
-                box.markdown(f"**{x.crypto}** · prix {x.prix:.6g} · RSI 1 h {x.rsi1h:.1f} (en cours {x.rsi1h_live:.1f}) · "
-                             f"RSI 15 min {x.rsi15:.0f} · {tnd} · chute 24 h {ch_:+.0f} %{' 🔥' if fire else ''}  \n{x.état}")
-                if code_ == 1:
-                    box.markdown(f"➜ Achat ≈ **{x.prix:.6g}** · stop −5 % = **{x.prix * 0.95:.6g}** (alarme TradingView puis vente au marché) · "
-                                 f"objectif +1 % = {x.prix * 1.01:.6g} · +2 % = **{x.prix * 1.02:.6g}** (ordre limite)")
-                elif code_ == 2:
-                    box.markdown(f"➜ Alarme TradingView 15 min : clôture sous **{x.lim:.6g}**, puis vérifier le RSI 15 min "
-                                 f"(≥ {x.rsi_min:.0f} au minimum, voir la condition du creux 1 concerné)")
     if RS and RS.get("v") == rsidiv.VERSION and RS["miss"]:
         with st.expander(f"Sans données ({len(RS['miss'])}) : pas cotées en USDT sur Binance, Gate ou OKX, ou moins de 10 jours"):
             st.caption(" · ".join(RS["miss"]))
@@ -296,110 +173,6 @@ with tab1:
                                            "chute": W_["chute %"].map(lambda v: f"−{v:.1f} %" if v > 0 else "–"),
                                            "note": W_.note}), hide_index=True, width="stretch")
 
-# ======================= ANALYSE =======================
-with tab2:
-    st.markdown("### 📊 Analyse d'une crypto")
-    sym = st.text_input("Crypto", value=st.session_state.get("last_sym", "STRK"), key="an_sym").strip().upper()
-    if st.button("🔄 Analyser", type="primary", key="an_go", width="stretch") and sym:
-        st.session_state.last_sym = sym
-        with st.spinner(f"Analyse de {sym}…"):
-            try:
-                st.session_state.res_an = an.analyse(sym)
-            except Exception as e:
-                st.error(str(e)); st.session_state.res_an = None
-    A = st.session_state.get("res_an")
-    if A:
-        st.markdown(f"#### {tv(A['crypto'])} · {fp(A['prix'])}")
-        st.markdown(f"**{A['verdict']}**")
-        why(A["pros"], A["cons"])
-        for p in A["plans"]:
-            st.markdown(f"{p['scénario']} : {p['ordre']} à **{fp(p['entrée'])}** · stop {fp(p['stop'])} "
-                        f"({(p['stop'] / p['entrée'] - 1) * 100:.1f} %) · objectif {fp(p['objectif'])} "
-                        f"({(p['objectif'] / p['entrée'] - 1) * 100:+.1f} %)")
-        if A["proba"]:
-            k24 = A["proba"][-1]; lab = [x for x in k24 if x != "horizon"][0]
-            st.markdown(f"🎲 Sur 24 h : **{k24[lab]:.0f} %** de chances de toucher {lab.replace(' avant ', ' avant ')}")
-        with st.expander("Détails"):
-            pros_cons(A["pros"], A["cons"])
-            st.dataframe(A["tableau"], hide_index=True, width="stretch")
-            st.markdown("**Supports** : " + (" · ".join(fp(v) for v in A["supports"]) or "–"))
-            st.markdown("**Résistances** : " + (" · ".join(fp(v) for v in A["résistances"]) or "–"))
-            for p in A["plans"]: st.caption(f"{p['scénario']} : gain/risque {p['gain/risque']:.1f}")
-            if A["proba"]:
-                st.dataframe(pd.DataFrame(A["proba"]).set_index("horizon").round(0).astype(int).astype(str) + " %", width="stretch")
-            pos_flat(A["pos"])
-            mv = A["pos"].get("move")
-            if mv:
-                st.markdown("**🔍 Qui fait bouger le prix**")
-                for x in mv["texte"]: st.markdown("• " + x)
-            TL = A["pos"].get("timeline")
-            if TL is not None and len(TL):
-                st.markdown("**🕐 Heure par heure** (Binance + OKX · net = achats − ventes au marché)")
-                fmt = {c: st.column_config.NumberColumn(c, format="%+.1f %%") for c in ("prix %", "OI %")}
-                fmt.update({c: st.column_config.NumberColumn(c, format="%+.0f $") for c in ("net spot $", "net futures $")})
-                fmt["prime KR %"] = st.column_config.NumberColumn("prime KR %", format="%+.2f %%")
-                st.dataframe(TL.drop(columns="prix").iloc[::-1], width="stretch", column_config=fmt)
-            if A.get("rel"):
-                st.markdown("**💪 Force vs BTC** : " + " · ".join(f"{h} : {A['crypto']} {a:+.1f} % / BTC {b:+.1f} %" for h, (a, b) in A["rel"].items()))
-            news_flat(A["news"], 10)
-        with st.expander("📋 Texte à copier (tout le détail)"):
-            st.code(an.text(A), language=None)
-        with st.expander("📈 Graphique"):
-            k = st.radio("Unité", list(A["T"]), index=list(A["T"]).index("H1") if "H1" in A["T"] else 0, horizontal=True)
-            chart(A["T"][k], [(v, "support", "#16a34a") for v in A["supports"][:2]] + [(v, "résistance", "#dc2626") for v in A["résistances"][:2]], key="ch_an")
-
-# ======================= VÉRIFIER =======================
-with tab4:
-    st.markdown("### 🧪 Vérifier les règles")
-    with st.container(border=True):
-        st.markdown("**📅 Test long des règles retenues**")
-        st.caption("Rejoue SANS les re-choisir les 2 règles retenues (🔎 Candidats), "
-                   "sur jusqu'à un an de M5. Les règles ont été choisies sur 10/11 → 10/12 : tout ce qui est avant n'a jamais servi, "
-                   "c'est le vrai test. "
-                   "Long : garde l'écran allumé pendant le calcul (≈ 5 à 15 min).")
-        lt1, lt2 = st.columns(2)
-        lt_days = lt1.radio("Historique", [90, 180, 365], index=2, horizontal=True, key="lt_days", format_func=lambda d: f"{d} j")
-        lt_n = lt2.radio("Cryptos", [30, 50, 100], index=1, horizontal=True, key="lt_n")
-        if st.button("📅 Lancer le test long", key="lt_go", width="stretch"):
-            bar = st.progress(0.0, "Démarrage…")
-            try:
-                L_ = combos.longtest(lt_days, lt_n, lambda f, t: bar.progress(min(f, 1.0), t))
-                st.session_state.res_lt = (L_, combos.longtest_table(L_) if L_ else pd.DataFrame())
-            except Exception as e:
-                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
-            bar.empty()
-        LT_ = st.session_state.get("res_lt")
-        if LT_:
-            L_, T_ = LT_
-            if len(T_) and "€ avant" in T_:
-                st.dataframe(pd.DataFrame({"verdict": T_["verdict"], "série": T_["série"], "règle": T_["règle"],
-                                           "€ avant (jamais vu)": [f"{a_:+.2f} ± {b_:.2f}" if pd.notna(a_) else "–"
-                                                                   for a_, b_ in zip(T_["€ avant"], T_["marge ±€"])],
-                                           "hasard": T_["hasard avant €"].map(lambda v: f"{v:+.2f}" if pd.notna(v) else "–"),
-                                           "épisodes": T_["épisodes avant"]}), hide_index=True, width="stretch")
-            st.code(combos.longtest_text(L_, T_), language=None)
-            st.markdown("**🔎 Détail : effet d'annonce, méthode EMA, sorties, objectif dans un FVG, heure par heure, signaux simultanés**")
-            st.code(combos.longtest_extra(L_), language=None)
-    with st.container(border=True):
-        st.markdown("**🚀 Test à part : allumage spot**")
-        st.caption("INDÉPENDANT de tes 2 règles. Un gros achat spot arrive d'un coup, sans hausse avant : faut-il entrer tout de suite "
-                   "pour profiter du levier et du rachat de shorts qui peuvent suivre ? Cherche tous les cas sur l'historique (bougies 1 h), "
-                   "mesure la suite (montée max, meilleurs objectif / stop choisis sur l'ancien et vérifiés sur le récent) et compare selon "
-                   "le contexte des futures au moment du signal (open interest, levier, funding, liquidations, comptes à découvert ; Gate). "
-                   "Long : garde l'écran allumé (≈ 5 à 15 min).")
-        ig1, ig2 = st.columns(2)
-        ig_days = ig1.radio("Historique", [180, 365], index=1, horizontal=True, key="ig_days", format_func=lambda d: f"{d} j")
-        ig_n = ig2.radio("Cryptos", [100, 200], index=1, horizontal=True, key="ig_n", format_func=lambda v: f"top {v}")
-        if st.button("🚀 Lancer le test allumage spot", key="ig_go", width="stretch"):
-            bar = st.progress(0.0, "Démarrage…")
-            try:
-                st.session_state.res_ig = allumage.run(ig_days, ig_n, lambda f, t: bar.progress(min(f, 1.0), t))
-            except Exception as e:
-                st.error(f"Échec : {type(e).__name__} : {e}"); st.exception(e)
-            bar.empty()
-        if st.session_state.get("res_ig"):
-            st.code(allumage.text(st.session_state.res_ig), language=None)
-
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
     st.markdown("### 📈 Marché")
@@ -448,24 +221,10 @@ with tab5:
             if len(SO):
                 st.markdown(f"**🚀 Sortent du lot** ({len(SO)}) : hausse très au-dessus des autres cryptos sur la même durée")
                 for _, r in SO.head(8).iterrows():
-                    c1, c2 = st.columns([3, 1])
-                    c1.markdown(f"**{tv(r.crypto)}** · {r.durée} **{r.hausse:+.1f} %** (les autres : {r.médiane:+.1f} %)"
+                    st.markdown(f"**{tv(r.crypto)}** · {r.durée} **{r.hausse:+.1f} %** (les autres : {r.médiane:+.1f} %)"
                                 + (f" · aussi sur {r.aussi}" if r.aussi else "") + f" · #{r.rang}")
-                    c2.button("📊 Analyser", key=f"mc_an_{r.crypto}", on_click=_analyse_from, args=(r.crypto,), width="stretch")
             else:
                 st.caption("🚀 Aucune crypto ne sort vraiment du lot en ce moment : elles bougent toutes à peu près pareil.")
-            A2 = st.session_state.get("res_an")
-            if A2 and st.session_state.get("an_from_mc") == A2.get("crypto"):
-                with st.container(border=True):
-                    st.markdown(f"#### 📊 {tv(A2['crypto'])} · {fp(A2['prix'])} · {A2['verdict']}")
-                    why(A2["pros"], A2["cons"])
-                    for pl in A2["plans"]:
-                        st.markdown(f"{pl['scénario']} : {pl['ordre']} à **{fp(pl['entrée'])}** · stop {fp(pl['stop'])} · objectif {fp(pl['objectif'])}")
-                    mv = A2["pos"].get("move")
-                    if mv: st.markdown("🔍 " + mv["texte"][-1] if len(mv["texte"]) > 1 else "🔍 " + mv["texte"][0])
-                    st.caption("Tout le détail est dans l'onglet 📊 Analyse.")
-                    with st.expander("📋 Texte à copier (tout le détail)"):
-                        st.code(an.text(A2), language=None)
             c1, c2 = st.columns(2)
             mk_sort = c1.radio("Trier sur", ["rang", *perf.WINDOWS], index=2, horizontal=True, key="mk_sort")
             mk_side = c2.radio("Sens", ["🚀 Meilleures", "🔻 Pires"], horizontal=True, key="mk_side")
@@ -731,90 +490,12 @@ with tab5:
 
 # ======================= STRATÉGIES =======================
 with tab6:
-    st.markdown("**💼 Quatre stratégies pour faire grossir un capital, testées sur ~6 ans puis appliquées aujourd'hui**")
-    st.caption("1. **Tendance de fond** (semaines à mois) : achat d'une clôture au plus haut de 50 jours si BTC est au-dessus de sa moyenne 200 j, "
-               "vente quand la clôture passe sous le plus bas des 20 derniers jours. · 2. **Rotation hebdomadaire** : chaque lundi, les 5 cryptos "
-               "les plus fortes sur 4 et 12 semaines, parts égales ; tout en liquide si BTC est sous sa moyenne 200 j. · 3. **Achat de panique** "
-               "(quelques jours) : après une journée à −15 % avec gros volume, ordre limite 3 % plus bas ; revente à +12 %, stop clôture −15 %, "
-               "5 jours max. · 4. **Rotation saison des altcoins** : la rotation, seulement si BTC > moyenne 200 j ET ETH/BTC > moyenne 100 j, parmi les 50 plus gros volumes cotés depuis ≥ 1 an. Bougies journalières, achat au comptant, 0,1 % par ordre. Long : 1 à 3 minutes.")
-    c1, c2, c3 = st.columns(3)
-    sg_risk = c1.selectbox("Risque par trade (stratégies 1 et 3)", [0.01, 0.02, 0.03], index=1, key="sg_risk",
-                           format_func=lambda r: f"{r * 100:.0f} % du capital" + (" (prudent)" if r == 0.01 else " (offensif)" if r == 0.03 else ""))
-    sg_cap = c2.number_input("Capital (€)", min_value=100.0, value=1000.0, step=100.0, key="sg_cap")
-    sg_alloc = c3.selectbox("Répartition tendance / rotation / panique", list(strategies.ALLOCS), key="sg_alloc")
-    if st.button("💼 Lancer le test et le plan du jour", key="sg_go", width="stretch"):
-        bar = st.progress(0.0, text="Lecture des bougies journalières (~6 ans)…")
-        try:
-            P_, miss_ = strategies.load(progress=lambda i, n: bar.progress(i / n, text=f"Lecture… {i}/{n} cryptos"))
-            bar.progress(1.0, text="Simulation des 4 stratégies…")
-            st.session_state.res_sg = dict(P=P_, miss=miss_, R={}, v=strategies.VERSION)
-        except Exception as e:
-            st.error(str(e)); st.session_state.res_sg = None
-        bar.empty()
-    SG = st.session_state.get("res_sg")
-    if SG and SG.get("v") != strategies.VERSION:
-        st.warning("⚠️ Données chargées avec une ancienne version : relance le test.")
-    elif SG:
-        if sg_risk not in SG["R"]:
-            with st.spinner("Simulation des 4 stratégies…"):
-                SG["R"][sg_risk] = strategies.run_all(SG["P"], risk=sg_risk)
-        R = dict(SG["R"][sg_risk], mix=strategies.mix(SG["R"][sg_risk], sg_alloc))
-        kv([(strategies.NAMES[s] if s in strategies.NAMES else lab, f"x{R[s]['stats']['mult']:.2f}",
-             f"pire baisse {R[s]['stats']['dd']:.0f} % · x5 en 6 mois {R[s]['stats']['x5']:.0f} % du temps")
-            for s, lab in (("s1", ""), ("s2", ""), ("s3", ""), ("s4", ""), ("mix", f"Portefeuille {sg_alloc}"), ("btc", "BTC gardé"))])
-        Q = pd.DataFrame({lab: R[s]["eq"] for s, lab in (("s1", "1. Tendance"), ("s2", "2. Rotation"), ("s3", "3. Panique"), ("s4", "4. Rotation saison alt"),
-                                                           ("mix", sg_alloc), ("btc", "BTC gardé"))})
-        fig = go.Figure([go.Scatter(x=Q.index, y=Q[c], name=c, mode="lines") for c in Q.columns])
-        fig.update_layout(height=360, margin=dict(l=0, r=0, t=10, b=0), yaxis_type="log", yaxis_title="$ (départ 1000, échelle log)",
-                          legend=dict(orientation="h", y=-0.15))
-        st.plotly_chart(fig, width="stretch")
-        with st.expander("📋 Texte à copier (bilan + plan du jour)", expanded=True):
-            st.code(strategies.report(R, sg_cap, SG["miss"], sg_alloc), language=None)
-
-    # ---------- ⚡ Gain quotidien ----------
-    st.markdown("---")
-    st.markdown("**⚡ Gain quotidien : entrées sur niveaux, et quelle prise de bénéfices laisse le mieux courir les gains ?**")
-    st.caption("Entrées : repli Fibonacci 0,618 d'une impulsion, retour dans un FVG 4 h, mèche sous le plus bas de la veille. "
-               "10 sorties comparées : objectif fixe, extension 1,618, PDH / PWH / PMH, FVG 4 h baissier, stops suiveurs (ATR, rendre 23,6 / 38,2 / 50 % "
-               "de la hausse), cassure de tendance 4 h, mixte. Bougies 1 h sur 1 ou 3 ans, 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. "
-               "Long : 3 à 10 minutes (3 ans : jusqu’à 30 minutes).")
-    q1, q2 = st.columns(2)
-    qd_risk = q1.selectbox("Risque par trade (capital de 1000 $, gains réinvestis)", [0.01, 0.02, 0.03], index=1, key="qd_risk",
-                           format_func=lambda r: f"{r * 100:.0f} %")
-    qd_days = q2.selectbox("Période", [365, 1095], key="qd_days",
-                           format_func=lambda d: "1 an" if d == 365 else "3 ans (plusieurs phases de marché, ~3× plus long)")
-    if st.button("⚡ Lancer l'étude gain quotidien", key="qd_go", width="stretch"):
-        bar = st.progress(0.0, text=f"Lecture des bougies 1 h sur {qd_days // 365} an(s)…")
-        try:
-            S_, pend_, nr_, miss_ = quotidien.run(days=qd_days, progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
-            if not len(S_): raise RuntimeError("Aucun trade : données indisponibles.")
-            st.session_state.res_qd = dict(S=S_, pend=pend_, nr=nr_, miss=miss_, T=quotidien.table(S_), v=quotidien.VERSION)
-        except Exception as e:
-            st.error(str(e)); st.session_state.res_qd = None
-        bar.empty()
-    QD = st.session_state.get("res_qd")
-    if QD and QD.get("v") != quotidien.VERSION:
-        st.warning("⚠️ Résultat calculé avec une ancienne version : relance l'étude.")
-    elif QD:
-        bq = quotidien.best(QD["T"])
-        if bq is not None:
-            Pq = quotidien.portfolio(QD["S"], bq.entrée, bq.filtre, bq.sortie, qd_risk)
-            if Pq is not None:
-                kv([("Meilleur choix · B", f"{bq['m B']:+.2f} €", f"A {bq['m A']:+.2f} € pour 10 € risqués"),
-                    ("1000 $ deviennent", f"{Pq['final']:,.0f} $".replace(",", " "), f"pire baisse {Pq['dd']:.0f} %"),
-                    ("Moyenne par jour", f"{Pq['jour']:+.1f} $", f"≥ +10 $ : {Pq['j10']:.0f} % des jours")])
-                st.bar_chart(Pq["D"].rename("$ par jour (gains clôturés)"), height=220)
-        with st.expander("📋 Texte à copier (gain quotidien)", expanded=True):
-            st.code(quotidien.report(QD["S"], QD["T"], QD["pend"], QD["nr"], qd_risk), language=None)
-
     # ---------- 📉 RSI 1 h < 30 + divergence 15 min ----------
-    st.markdown("---")
-    st.markdown("**📉 RSI 1 h sous 30 puis divergence haussière RSI en 15 min**")
-    st.caption("Signal : clôture 1 h avec RSI < 30 ; dans les 48 h, divergence haussière en 15 min sur les clôtures (creux 1 avec RSI < 30 pendant que le RSI 1 h est encore sous 30, "
-               "creux 2 dans les 4 h, plus bas ou au plus +0,5 %, RSI d'au moins 3 points plus haut, sans RSI > 50 entre les deux) → achat dès la clôture du creux 2. Stop −5 % ou sous le 2e creux, avec ou sans filtre moyenne 200 j, "
-               "objectifs +2 / +3 / +4 / +5 % comparés, plus des objectifs courts (+1 à +3 %) avec stops −2 / −3 / −4 %, un stop suiveur (−1 %, remonté dès +0,5 %), l'achat à la cassure de la droite de tendance baissière du RSI 15 min (stop −5 % ou −3 %), "
-               "la vente si la divergence échoue ou au bout de 12 / 24 / 48 h, et le contexte BTC (BTC et ETH ne sont pas tradées). "
-               "1 an de bougies 15 min (les 12 derniers mois, ou les 12 d'avant en contrôle), 0,1 % par ordre ; choix sur la 1re moitié, vérification sur la 2de. Long : 2 à 5 minutes pour 15 cryptos, 10 à 20 minutes pour le top 100, 20 à 40 minutes pour le top 200.")
+    st.markdown("**📉 Test de la règle 🔥 (RSI 1 h sous 30, divergence RSI 15 min, grosse chute)**")
+    st.caption("Rejoue la règle 🔥 du scan sur un an : RSI 1 h < 30, divergence haussière 15 min, clôture du creux 2 au moins "
+               f"{rsidiv.CHUTE} % sous le plus haut des 24 h → achat, stop −5 %, objectifs +2 à +10 % et moitié +5 % / moitié +10 %. "
+               "Le signal simple (sans grosse chute) est donné pour comparer. 1 an de bougies 15 min, 0,1 % par ordre. BTC et ETH "
+               "ne sont pas tradées. Long : 10 à 20 minutes pour le top 100, 20 à 40 minutes pour 200 cryptos ; garde l'écran allumé.")
     rd_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "201 à 300", "301 à 500", "Ma liste"], index=1,
                        horizontal=True, key="rd_mode",
                        help="Plus de cryptos = plus de petites cryptos, qui chutent et rebondissent plus fort. Top 200 : 20 à 40 minutes, "
@@ -837,9 +518,9 @@ with tab6:
             elif rd_mode == "301 à 500": syms_ = rsidiv.top(500)[0][300:]
             else: syms_ = rsidiv.top(int(rd_mode.split()[1]))[0]
             tf_ = int(rd_tf.split()[0])
-            T_, live_, miss_, hist_, ex_ = rsidiv.run(syms_, decal=dec_, tf=tf_,
-                                                      progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
-            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, ex=ex_, v=rsidiv.VERSION, decal=dec_, tf=tf_,
+            T_, live_, miss_, hist_ = rsidiv.run(syms_, decal=dec_, tf=tf_,
+                                                 progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
+            st.session_state.res_rd = dict(T=T_, live=live_, miss=miss_, hist=hist_, v=rsidiv.VERSION, decal=dec_, tf=tf_,
                                            univ=rd_mode if rd_list is None else "ma liste")
         except Exception as e:
             st.error(str(e)); st.session_state.res_rd = None
@@ -852,53 +533,5 @@ with tab6:
         rep_ = ((f"Cryptos : {RDs['univ']}{' · divergence 30 min' if tf_r == 30 else ''}\n" if RDs.get("univ") else "")
                 + ("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if RDs.get("decal") else "")
                 + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"], tf_r))
-        with st.expander("📋 Résumé à copier (verdict, contexte BTC, volume) : court, pour le téléphone", expanded=True):
-            st.code(rsidiv.short(rep_), language=None)
-        with st.expander("📋 Texte complet (RSI + divergence)", expanded=False):
-            st.code(rep_, language=None)
-        P_ = rsidiv.losers(RDs["T"])
-        if len(P_) and RDs.get("ex"):
-            with st.expander("📈 Schémas des 10 trades perdants tirés au hasard (stop −5 %, objectif +2 %)", expanded=False):
-                st.caption(f"Haut : bougies {tf_r} min (heure de Paris). Bande rose = bougie 1 h dont le RSI clôture sous 30. "
-                           f"🔵 1 = clôture du creux 1 (RSI {tf_r} min < 30) → 🟠 2 = clôture du creux 2 (plus bas ou au plus +0,5 %) = divergence ; ▲ vert = achat à la clôture du creux 2. "
-                           "Lignes : objectif +2 % (vert), prix d'achat (gris), stop −5 % (rouge) ; ✖ = stop touché ; ◆ = plus haut avant le stop. "
-                           f"Bas : RSI {tf_r} min (violet), avec le RSI qui monte du creux 1 au creux 2 (la divergence), et RSI 1 h (bleu épais, "
-                           "valeur connue à la clôture de chaque heure).")
-                for i_, r_ in enumerate(P_.itertuples(), 1):
-                    if i_ in RDs["ex"]:
-                        st.plotly_chart(_rd_chart(r_, RDs["ex"][i_], i_, tf_r), width="stretch", config={"displayModeBar": False}, key=f"rd_ex_{i_}")
-
-    # ---------- 💥 Reprise après crash ----------
-    st.markdown("---")
-    st.markdown("**💥 Reprise après crash (divergence RSI 30 min puis cassure de la droite baissière du prix)**")
-    st.caption(f"Crash = clôture 30 min au moins {crash.CHUTE} % sous le plus haut des 24 h. Pendant 4 jours : creux 1 = RSI 30 min le plus bas "
-               "des 24 h après le crash (< 30), creux 2 = plus bas plus bas au moins 12 h après, avec un RSI au moins 5 points plus haut, "
-               "puis achat quand une bougie 30 min clôture au-dessus de la droite des sommets descendants du prix. Stop sous le creux 2 "
-               "(−2 à −8 %) ou −5 %, objectifs +5 %, +10 %, moitié / moitié, ou remontée de 25 / 50 % de la chute. 0,1 % par ordre. "
-               "Durée : comme le test RSI (20 à 40 minutes pour 200 cryptos) ; garde l'écran allumé.")
-    cr_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "201 à 300", "301 à 500", "Ma liste"],
-                       index=4, horizontal=True, key="cr_mode")
-    cr_list = st.text_input("Ma liste", value=rsidiv.DEFAULT, key="cr_list") if cr_mode == "Ma liste" else None
-    cr_per = st.radio("Période", ["12 derniers mois", "12 mois d'avant (contrôle)"], horizontal=True, key="cr_per")
-    if st.button("💥 Lancer le test reprise après crash", key="cr_go", width="stretch"):
-        bar = st.progress(0.0, text="Liste des cryptos…")
-        try:
-            dec_ = 365 if cr_per.startswith("12 mois d'avant") else 0
-            if cr_list is not None: syms_ = data.parse_list(cr_list)
-            elif cr_mode == "201 à 300": syms_ = rsidiv.top(300)[0][200:]
-            elif cr_mode == "301 à 500": syms_ = rsidiv.top(500)[0][300:]
-            else: syms_ = rsidiv.top(int(cr_mode.split()[1]))[0]
-            T_, E_, L_, M_, H_ = crash.run(syms_, decal=dec_, progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
-            st.session_state.res_cr = dict(T=T_, E=E_, L=L_, M=M_, H=H_, v=crash.VERSION, decal=dec_,
-                                           univ=cr_mode if cr_list is None else "ma liste")
-        except Exception as e:
-            st.error(str(e)); st.session_state.res_cr = None
-        bar.empty()
-    CRs = st.session_state.get("res_cr")
-    if CRs and CRs.get("v") != crash.VERSION:
-        st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
-    elif CRs:
-        rep_ = (f"Cryptos : {CRs['univ']}\n" + ("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if CRs.get("decal") else "")
-                + crash.report(CRs["T"], CRs["E"], CRs["L"], CRs["M"], CRs["H"]))
-        with st.expander("📋 Résultat à copier (reprise après crash)", expanded=True):
+        with st.expander("📋 Résultat à copier", expanded=True):
             st.code(rep_, language=None)
