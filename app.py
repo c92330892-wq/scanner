@@ -159,13 +159,13 @@ with tab7:
                "un RSI 15 min < 30 (plus basse que les 3 d'avant, la suivante pas plus basse). 3) Creux 2 de 30 min à 4 h après : clôture "
                "la plus basse depuis le creux 1, au plus +0,5 % au-dessus, RSI 15 min au moins 3 points plus haut, sans RSI 15 min > 50 "
                "entre les deux. 4) Achat à la clôture du creux 2, dans les 48 h après le signal 1 h. Heure de Paris.")
-    st.info(f"🔥 **Règle grosse chute** (la seule qui a tenu sur 3 tests jamais vus : top 300, 2 périodes de 12 mois) : le signal "
+    st.info(f"🔥 **Règle grosse chute** (la seule qui a tenu sur 5 tests jamais vus : top 500, 2 périodes de 12 mois) : le signal "
             f"ci-dessus, ET à la clôture du creux 2 le prix est au moins {rsidiv.CHUTE} % sous son plus haut des 24 h. Achat au marché, "
             "stop −5 % (alarme TradingView puis vente au marché), **moitié vendue à +5 %, moitié à +10 %** (ordres limites). "
             "Environ +2 € pour 10 € risqués en moyenne dans les tests, mais fragile : **papier d'abord** (2 à 4 semaines), "
             "1 ou 2 positions à la fois au plus (un crash allume souvent 10 cryptos d'un coup : c'est un seul pari), et seulement "
             "des cryptos disponibles sur ta plateforme.")
-    st.caption("⚠️ Sans grosse chute, le même signal perd après frais (testé sur 300 cryptos et 2 ans) : les autres lignes sont là "
+    st.caption("⚠️ Sans grosse chute, le même signal perd après frais (testé sur 500 cryptos et 2 ans) : les autres lignes sont là "
                "pour information.")
     rs_mode = st.radio("Cryptos", [f"Top {rsidiv.TOP_N} (capitalisation, sans BTC ni ETH)", "Ma liste"], horizontal=True, key="rs_mode")
     rs_list = st.text_input("Ma liste", value=rsidiv.SCAN_DEFAULT, key="rs_list") if rs_mode == "Ma liste" else None
@@ -199,8 +199,8 @@ with tab7:
             for x in F_.itertuples():
                 rg_ = RS.get("rang", {}).get(x.crypto, 0)
                 if rg_ > rsidiv.TOP_OK:
-                    st.caption(f"⚠️ {x.crypto} : rang {rg_}, hors du top {rsidiv.TOP_OK} où la règle a été testée (petite crypto : écart "
-                               "achat / vente plus large, souvent absente des plateformes MiCA) : papier seulement.")
+                    st.caption(f"⚠️ {x.crypto} : rang {rg_} (petite crypto) : règle positive aussi au-delà du top {rsidiv.TOP_OK}, mais avec moins de "
+                               "recul ; écart achat / vente souvent plus large et souvent absente des plateformes MiCA : vérifie avant d'acheter.")
                 seuil = getattr(x, "haut24", np.nan) * (1 - rsidiv.CHUTE / 100)
                 if x.code == 1:
                     st.markdown(f"🟢 **{x.crypto}** : acheter maintenant ≈ **{x.prix:.6g}** (chute 24 h {x.chute:+.0f} %) · stop −5 % = "
