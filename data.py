@@ -21,7 +21,11 @@ TF_MIN = {"5m": 5, "15m": 15, "1h": 60, "4h": 240, "1d": 1440}
 
 STABLES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "EUR", "EURI", "USD1", "XUSD", "PAXG", "XAUT", "AEUR", "USDE",
            "BFUSD", "RLUSD", "USDS", "PYUSD", "GBP", "TRY", "BRL", "USDT", "UST", "USTC", "FRAX", "USDD", "EURC", "GUSD",
-           "LUSD", "USDB", "USDG", "USD0", "USDF", "USDTB", "U", "WBTC", "WBETH", "BETH", "STETH"}
+           "LUSD", "USDB", "USDG", "USD0", "USDF", "USDTB", "U", "WBTC", "WBETH", "BETH", "STETH",
+           # monnaies stables hors dollar, or / argent tokenisés, fonds tokenisés (bons du Trésor, crédit) : pas des cryptos à trader
+           "EURCV", "JPYC", "JPYSC", "BRZ", "BRLA", "BRLV", "CHFAU", "USX", "DOLA", "CASH", "YLDS", "KAU", "KAG", "XAUM", "PGOLD",
+           "USYC", "BUIDL", "OUSG", "USTB", "USTBL", "EUTBL", "JAAA", "VBILL", "MTBILL", "THBILL", "ACRED", "FIGR_HELOC",
+           "SAFO", "EURSAFO", "GBPSAFO", "MF-ONE", "BRSRV", "MGLOBAL", "MGLO", "FIDD", "SOFID", "MAG7.SSI"}
 # Actions tokenisées (CRWVB, TSLAX, NVDAON…) : on compare au ticker boursier, avec ou sans suffixe B / X / ON
 STOCKS = {"AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "INTC", "COIN", "MSTR", "HOOD",
           "CRWV", "CRCL", "PLTR", "SPY", "QQQ", "IWM", "GLD", "SLV", "DIA", "VOO", "AVGO", "ORCL", "UBER", "ABNB", "BABA",
@@ -41,7 +45,8 @@ def is_stock(sym):
 def excluded(sym):
     lev = re.fullmatch(r"(BTC|ETH|BNB|XRP|ADA|DOT|LINK|TRX|LTC|XLM|EOS|SXP|FIL|YFI|AAVE|UNI|SUSHI|1INCH|BCH|XTZ)(UP|DOWN|BULL|BEAR)", sym)
     return (not sym or sym in STABLES or is_stock(sym) or bool(lev)      # tokens à levier (BTCUP…) mais pas JUP
-            or sym.startswith("USD") or sym.endswith("USD"))
+            or sym.startswith("USD") or sym.endswith("USD")
+            or bool(re.fullmatch(r"PC\d{5,}", sym)))                        # PC0000031… : produits tokenisés, pas des cryptos
 
 
 def get_json(url, params=None, timeout=TIMEOUT):
@@ -94,7 +99,8 @@ def universe(n=150):
 
 
 # ---------- capitalisation (CoinGecko, repli CoinPaprika : ni Binance ni OKX ne la donnent) ----------
-NOT_COIN = re.compile(r"wrapped|staked|bridged|restak|liquid stak|\bpeg|tokenized|xstock", re.I)
+NOT_COIN = re.compile(r"wrapped|staked|bridged|restak|liquid stak|\bpeg|tokenized|xstock|treasury|t-bills?\b|money market|"
+                      r"\bfund\b|government|securities|\bcredit\b|digital liquidity|\bheloc\b|\b(gold|silver)\b", re.I)
 
 
 # meme coins connus (secours si CoinGecko ne répond pas ; complété par la catégorie « meme-token » de CoinGecko)
