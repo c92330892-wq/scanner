@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 22
+VERSION = 23
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -45,7 +45,6 @@ TZ = "Europe/Paris"
 CHUTE = 20            # règle 🔥 : clôture du creux 2 au moins 20 % sous le plus haut des 24 h
 SLIP = 0.002          # test de robustesse : écart achat / vente en plus des frais, à chaque ordre
 VARS = {"ch20": f"🔥 règle grosse chute (≥ {CHUTE} % sous le plus haut des 24 h au creux 2), stop −5 %",
-        "ch20m": f"TEST TEMPORAIRE : chute d'au moins {CHUTE} % à un moment des 48 h avant le creux 2, même si le prix est remonté depuis",
         "base": "signal simple (sans condition de chute), stop −5 %"}
 NO_TRADE = ("BTC", "ETH")      # pas tradées (choix du trader)
 DEFAULT = "AVAX, AERO, PLUME, UNI, TAO, NEAR, FET, ARB, ZEC, XRP, LTC, LINK, QNT"
@@ -166,14 +165,6 @@ def _coin(sym, days, decal=0, tf=15):
         k = a + int(np.argmax(h[a:p2 + 1]))
         return (c[p2] / h[k] - 1) * 100, (idx[p2] + B - idx[k]).total_seconds() / 3600
 
-    # chute à chaque clôture : clôture / plus haut des 24 h jusqu'à cette bougie (incluse) - 1, connue à sa clôture
-    hi24 = pd.Series(h, index=idx).rolling(pd.Timedelta(hours=24), closed="both").max().to_numpy()
-    dd = (c / hi24 - 1) * 100
-
-    def chute_max(p2):
-        """Plus forte chute (%) mesurée à une clôture des 48 h qui finissent au creux 2 (TEST TEMPORAIRE)."""
-        return dd[max(0, p2 - win + 1):p2 + 1].min()
-
     def rebond(f, E):
         """Après l'achat (pour comprendre, pas pour décider) : plus haut atteint avant que le stop −5 % soit touché, dans les
         48 h, en %, et heures pour l'atteindre. La bougie qui touche le stop est exclue (son haut a pu venir après)."""
@@ -203,7 +194,6 @@ def _coin(sym, days, decal=0, tf=15):
                 p1 = div_at(p2, k0, rid)
                 if p1 < 0: continue
                 if var == "ch20" and not chute(p2)[0] <= -CHUTE: continue   # seulement après une grosse chute (connue au creux 2)
-                if var == "ch20m" and not chute_max(p2) <= -CHUTE: continue   # chute à un moment des 48 h (test temporaire)
                 f = p2 + 1                                        # achat à l'ouverture qui suit la clôture du creux 2
                 info = dict(crypto=sym, signal=t0, creux1=idx[p1], prix1=c[p1], rsi1=r15[p1], creux2=idx[p2], prix2=c[p2],
                             rsi2=r15[p2], var=var)
@@ -213,7 +203,7 @@ def _coin(sym, days, decal=0, tf=15):
                 ft = tb(f)                                        # la même ouverture, en bougies 15 min (suivi du trade)
                 E = To[ft]
                 S = _stop(E, l[p2], var)
-                X = _trade(To, Th, Tl, ft, E, S, tg=MAIN if var == "base" else TARGETS)
+                X = _trade(To, Th, Tl, ft, E, S, tg=TARGETS if var == "ch20" else MAIN)
                 risk = -_net(S, E)                            # perte nette au stop, en %
                 r = dict(info, t=idx[f], E=E, S=S, risque=risk)
                 if var == "base": r["reb"], r["treb"] = rebond(ft, E)
@@ -224,8 +214,7 @@ def _coin(sym, days, decal=0, tf=15):
                                                           else (np.nan, "en cours", np.nan))
                     r[f"e{k}"] = r[f"r{k}"] / risk * 10            # € pour 10 € risqués
                     if x: r[f"z{k}"] = Ti[x[2]]                    # heure (ouverture) de la bougie de sortie
-                if var == "ch20m": r["chute_max"] = chute_max(p2)
-                if var != "base":                                 # moitié vendue à +5 %, moitié à +10 % (même stop)
+                if var == "ch20":                                 # moitié vendue à +5 %, moitié à +10 % (même stop)
                     a5, a10 = X[0.05], X[0.10]
                     r["rmix"] = (a5[0] + a10[0]) / 2 if a5 and a10 else np.nan
                     r["mmix"] = ("en cours" if not (a5 and a10) else "objectif" if a10[1] == "objectif" else
@@ -464,7 +453,6 @@ def _report(V, live, miss, hist):
     if not len(V): return "Aucun trade : pas de données ou pas de signal." + ("\nSans données : " + " · ".join(miss) if miss else "")
     T = V[V["var"] == "base"].copy()
     F = V[V["var"] == "ch20"].copy()
-    M = V[V["var"] == "ch20m"].copy()
     a, b = V.t.min().tz_convert(TZ), V.t.max().tz_convert(TZ)
     L = [f"📉 RSI 1 h < 30 + DIVERGENCE 15 MIN · {len(hist)} cryptos · {a:%d/%m/%y} → {b:%d/%m/%y} · {len(F)} trades 🔥, "
          f"{len(T)} trades signal simple",
@@ -488,22 +476,6 @@ def _report(V, live, miss, hist):
             L.append(f"   VERDICT : {g['m']:+.2f} ± {g['marge']:.2f} € par trade pour 10 € risqués, {vd}.")
         else:
             L.append("   VERDICT : pas assez de trades pour conclure (60 au moins).")
-    else:
-        L.append("   aucun trade")
-    # ---- TEST TEMPORAIRE : chute à un moment, même si remonté ----
-    L += ["", f"🧪 TEST TEMPORAIRE : chute d'au moins {CHUTE} % à un moment des 48 h avant le creux 2 (mesurée à une clôture, depuis le "
-              "plus haut des 24 h d'avant), même si le prix est remonté au creux 2. Simulée à part, mêmes stop et objectifs."]
-    if len(M):
-        N_ = M[M.chute > -CHUTE]
-        L.append(f"   Nouveaux cas seulement (chute de moins de {CHUTE} % au creux 2, les trades que la règle ajouterait) : {len(N_)} trades, "
-                 f"chute au creux 2 {N_.chute.median():+.0f} % en médiane" if len(N_) else "   Nouveaux cas : aucun")
-        if len(N_):
-            for t in (0.05, 0.10):
-                L.append(_ligne(N_, _k(t), f"nouveaux cas +{_p(t)} %", be(t)))
-            L.append("   ➜ " + _ligne(N_, "mix", "nouveaux cas, moitié +5 % / moitié +10 %").strip())
-        L.append("   ➜ " + _ligne(M, "mix", "règle élargie complète (anciens + nouveaux cas), moitié +5 % / moitié +10 %").strip())
-        L.append("   Décision fixée à l'avance : on additionne les nouveaux cas de tous les tests (top 300 et 301 à 500, récent et "
-                 "contrôle) ; intégrée seulement si leur moyenne « moitié / moitié » reste positive même au bas de la marge, sinon supprimée.")
     else:
         L.append("   aucun trade")
     # ---- le signal simple, pour comparer ----
