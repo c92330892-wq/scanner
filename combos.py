@@ -1096,9 +1096,24 @@ def suivi(since=FROZEN, top_n=LIVE_TOP, progress=None, no_memes=True):
                              "€": R * 10, "FVG": "5 + 15 min" if f5 and f15 else "5 min" if f5 else "15 min" if f15 else ""})
     say(1.0, "Terminé")
     T = pd.DataFrame(rows)
-    if len(T): T = T.sort_values("allumée", ascending=False).reset_index(drop=True)
+    if len(T):
+        # une seule position à la fois par crypto (comme en vrai) : un signal pendant qu'un trade est ouvert sur la même crypto
+        # (l'autre règle, ou la même 4 h après) est un doublon, ignoré dans les totaux
+        T = _une_position(T)
     T.attrs = dict(since=since, n=len(syms), top=top_n, src=src, memes=len(memes & set(U.crypto)))
     return T
+
+
+def _une_position(T):
+    """Marque « doublon » un signal arrivé pendant qu'un trade gardé est encore ouvert sur la même crypto (sortie NaT = ouvert).
+    Entrée à la clôture de la bougie où l'autre trade est sorti : permise (la sortie a eu lieu pendant cette bougie)."""
+    T = T.sort_values(["crypto", "allumée"]).reset_index(drop=True)
+    T["doublon"] = False; busy = {}
+    for i, r in T.iterrows():
+        if r.crypto in busy and (pd.isna(busy[r.crypto]) or r["allumée"] < busy[r.crypto]):
+            T.at[i, "doublon"] = True; continue
+        busy[r.crypto] = r["sortie"]
+    return T.sort_values("allumée", ascending=False).reset_index(drop=True)
 
 
 def suivi_text(T, fmt=lambda v: f"{v:.6g}"):
@@ -1107,16 +1122,23 @@ def suivi_text(T, fmt=lambda v: f"{v:.6g}"):
             f"top {a['top']} par volume d'aujourd'hui ({a['n']} cryptos sans BTC ni meme coins) · € = gagnés ou perdus pour 10 € risqués, frais compris "
             "(objectif = +20 €, stop = −10 €) · entrée au prix de clôture de la bougie du signal.")
     if not len(T): return head + "\nAucun signal depuis."
+    D_ = T[T.doublon]; T_ = T[~T.doublon]
+
     def tot(X, lab):
         d = X[X["€"].notna()]
         if not len(d): return f"{lab} : aucun trade terminé"
         return (f"{lab} : {len(d)} trades terminés · total {d['€'].sum():+.1f} € · {d['€'].mean():+.2f} € par trade · "
                 f"objectif {(d.résultat == '✅ objectif').mean() * 100:.0f} %, stop {(d.résultat == '❌ stop').mean() * 100:.0f} %")
-    L = [head, tot(T, "Tous les signaux"), tot(T[T.FVG == ""], "Sans ceux à objectif dans un FVG (ceux que le scanner disait de prendre)"),
-         f"En cours : {(T.résultat == 'en cours').sum()} · test sur un an : environ +1,1 € par trade (sur "
+    P = T_[T_["€"].notna()].groupby("crypto")["€"].agg(["sum", "count"]).sort_values("sum", ascending=False)
+    L = [head, tot(T_, "Tous les signaux (une position à la fois par crypto)"),
+         tot(T_[T_.FVG == ""], "Sans ceux à objectif dans un FVG (ceux que le scanner disait de prendre)"),
+         f"Doublons ignorés : {len(D_)} (signal pendant un trade déjà ouvert sur la même crypto)" if len(D_) else "Doublons : aucun",
+         "Par crypto (trop peu de trades pour en tirer une règle) : " + " · ".join(f"{c} {v['sum']:+.0f} € ({v['count']:.0f})" for c, v in P.iterrows()),
+         f"En cours : {(T_.résultat == 'en cours').sum()} · test sur un an : environ +1,1 € par trade (sur "
          f"{(pd.Timestamp.now(tz='UTC') - a['since']).days} jours, l'écart peut être grand)", ""]
     for r in T.itertuples():
         L.append(f"{r.allumée.tz_convert(tz):%d/%m %H:%M} · {r.crypto} · règle {r.règle} · entrée {fmt(r.entrée)} · objectif +{r._5:.1f} % · "
                  f"{r.résultat}" + (f" ({r.sortie.tz_convert(tz):%d/%m %H:%M})" if pd.notna(r.sortie) else "")
-                 + (f" · {r._8:+.1f} €" if np.isfinite(r._8) else "") + (f" · ⚠️ FVG {r.FVG} : passé" if r.FVG else ""))
+                 + (f" · {r._8:+.1f} €" if np.isfinite(r._8) else "") + (f" · ⚠️ FVG {r.FVG} : passé" if r.FVG else "")
+                 + (" · doublon (déjà en position sur cette crypto) : ignoré" if r.doublon else ""))
     return "\n".join(L)
