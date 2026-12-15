@@ -836,7 +836,7 @@ def _report(V, live, miss, hist):
         X = V[V["var"] == "ch20"]
         L += ["", f"→ RÈGLE À CONFIRMER : achat au creux 2 seulement après une chute d'au moins {CHUTE} % en 24 h (stop −5 %, € pour "
                   "10 € risqués). Définie après avoir vu le top 200 des 12 derniers mois : ne la juge QUE sur la période de contrôle ou "
-                  "sur les cryptos 201 à 300."]
+                  "sur des cryptos hors du top 200 (201 à 300, 301 à 500)."]
         if len(X):
             for t in TARGETS + BIG:
                 k = _k(t)
