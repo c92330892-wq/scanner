@@ -25,7 +25,8 @@ STABLES = {"USDC", "FDUSD", "TUSD", "BUSD", "DAI", "USDP", "EUR", "EURI", "USD1"
            # monnaies stables hors dollar, or / argent tokenisés, fonds tokenisés (bons du Trésor, crédit) : pas des cryptos à trader
            "EURCV", "JPYC", "JPYSC", "BRZ", "BRLA", "BRLV", "CHFAU", "USX", "DOLA", "CASH", "YLDS", "KAU", "KAG", "XAUM", "PGOLD",
            "USYC", "BUIDL", "OUSG", "USTB", "USTBL", "EUTBL", "JAAA", "VBILL", "MTBILL", "THBILL", "ACRED", "FIGR_HELOC",
-           "SAFO", "EURSAFO", "GBPSAFO", "MF-ONE", "BRSRV", "MGLOBAL", "MGLO", "FIDD", "SOFID", "MAG7.SSI"}
+           "SAFO", "EURSAFO", "GBPSAFO", "MF-ONE", "BRSRV", "MGLOBAL", "MGLO", "FIDD", "SOFID", "MAG7.SSI",
+           "ZCHF", "EURE", "TGBP", "XDOL", "REUSDE", "FXSAVE", "ARMUSDCS", "BCSPX", "ETHVP"}
 # Actions tokenisées (CRWVB, TSLAX, NVDAON…) : on compare au ticker boursier, avec ou sans suffixe B / X / ON
 STOCKS = {"AAPL", "TSLA", "NVDA", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "INTC", "COIN", "MSTR", "HOOD",
           "CRWV", "CRCL", "PLTR", "SPY", "QQQ", "IWM", "GLD", "SLV", "DIA", "VOO", "AVGO", "ORCL", "UBER", "ABNB", "BABA",
@@ -46,7 +47,7 @@ def excluded(sym):
     lev = re.fullmatch(r"(BTC|ETH|BNB|XRP|ADA|DOT|LINK|TRX|LTC|XLM|EOS|SXP|FIL|YFI|AAVE|UNI|SUSHI|1INCH|BCH|XTZ)(UP|DOWN|BULL|BEAR)", sym)
     return (not sym or sym in STABLES or is_stock(sym) or bool(lev)      # tokens à levier (BTCUP…) mais pas JUP
             or sym.startswith("USD") or sym.endswith("USD")
-            or bool(re.fullmatch(r"PC\d{5,}", sym)))                        # PC0000031… : produits tokenisés, pas des cryptos
+            or bool(re.fullmatch(r"PC\d{5,}|SN\d{1,3}", sym)))   # PC0000031… : produits tokenisés ; SN9… : sous-réseaux Bittensor, pas en bourse                        # PC0000031… : produits tokenisés, pas des cryptos
 
 
 def get_json(url, params=None, timeout=TIMEOUT):
