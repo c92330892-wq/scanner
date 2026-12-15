@@ -173,6 +173,21 @@ with tab1:
                                            "chute": W_["chute %"].map(lambda v: f"−{v:.1f} %" if v > 0 else "–"),
                                            "note": W_.note}), hide_index=True, width="stretch")
 
+    with st.container(border=True):
+        st.markdown("**📒 Suivi réel depuis le 10/12**")
+        st.caption("Rejoue les 2 règles ci-dessus depuis leur mise en place (10/12) sur le top 50 d'aujourd'hui, sans meme coins : chaque "
+                   "signal, objectif ou stop, et le résultat en € pour 10 € risqués. Entrée supposée au prix du signal. 1 à 3 minutes.")
+        if st.button("📒 Voir le suivi", key="sv_go", width="stretch"):
+            bar = st.progress(0.0, "Démarrage…")
+            try:
+                st.session_state.res_sv = combos.suivi(progress=lambda f, t: bar.progress(min(f, 1.0), t))
+            except Exception as e:
+                st.error(f"Échec : {type(e).__name__} : {e}"); st.session_state.res_sv = None
+            bar.empty()
+        SV_ = st.session_state.get("res_sv")
+        if SV_ is not None:
+            st.code(combos.suivi_text(SV_, fp), language=None)
+
 # ======================= MARCHÉ (plus fortes hausses + market cap) =======================
 with tab5:
     st.markdown("### 📈 Marché")

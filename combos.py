@@ -1045,3 +1045,78 @@ def longtest_extra(L):
         out.append("")
     out += _clusters_text(E[E["règle"] < len(RULES)], p_min, st)
     return "\n".join(out)
+
+
+# ---------------- suivi réel : les 2 règles rejouées depuis leur mise en place ----------------
+def suivi(since=FROZEN, top_n=LIVE_TOP, progress=None, no_memes=True):
+    """Rejoue les 2 règles du scanner depuis `since` (le 10/12, règles figées), comme le test long : entrée à la clôture de la
+    bougie M5 où la règle s'allume (au plus une entrée toutes les 4 h par crypto et par règle ; les 2 règles à la même bougie
+    = un seul trade), objectif +X %, stop −X/2 %, 24 h max, frais compris. Renvoie un DataFrame (une ligne par trade)."""
+    import data
+    say = progress or (lambda *a: None)
+    p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
+    U, src = data.universe_for(top_n)
+    memes = data.meme_coins()[0] if no_memes else set()
+    syms = [s for s in U.crypto.tolist() if s != "BTC" and s not in memes]
+    now = pd.Timestamp.now(tz="UTC")
+    n = int((now - since) / pd.Timedelta(minutes=p["bar"])) + 8 * D1 + 400      # + 7 jours pour l'objectif X et la force 24 h
+    say(0.02, "BTC M5…")
+    btc, _ = data.candles("BTC", RULES_TF, n, src)
+    if btc is None: raise RuntimeError("BTC M5 indisponible : réessaie dans une minute.")
+    D = data.many_candles(syms, RULES_TF, n, src, progress=lambda i, k: say(0.05 + 0.9 * i / k, f"Bougies M5 {i}/{k}"))
+    rows = []
+    for s in syms:
+        if s not in D: continue
+        df = D[s][0]
+        if len(df) < 4 * D1: continue
+        df = setups.enrich(df)
+        h1 = (df.close / df.close.shift(p["H1"]) - 1).abs() * 100
+        X = np.maximum(p["xmin"], 3 * h1.shift(1).rolling(7 * D1, min_periods=3 * D1).median()).to_numpy()
+        C, _ = features(df, btc, p)
+        hi, lo, cl = (df[c].to_numpy(dtype=float) for c in ("high", "low", "close"))
+        ok = np.asarray(df.index + pd.Timedelta(minutes=p["bar"]) >= since)      # bougies clôturées depuis la mise en place
+        seen = set()
+        for ri, r in enumerate(RULES):
+            for k in _entries(_rule_mask(C, r) & ok, np.zeros(len(df), int), p["GAP"]):
+                if not np.isfinite(X[k]) or k in seen: continue
+                seen.add(k)
+                e, x = cl[k], X[k]; tg, st = e * (1 + x / 100), e * (1 - x / 200)
+                end = min(k + H, len(cl) - 1); res, out, R = "en cours", np.nan, np.nan
+                for q in range(k + 1, end + 1):
+                    if lo[q] <= st: res, out, R = "❌ stop", q, -1.0; break          # même bougie : stop d'abord (prudent)
+                    if hi[q] >= tg: res, out, R = "✅ objectif", q, 2.0; break
+                else:
+                    if k + H <= len(cl) - 1: res, out, R = "⏱️ 24 h", k + H, (cl[k + H] / e - 1) / (x / 200)
+                if np.isfinite(R): R -= FEE / (x / 200)
+                fv = _fvg_target(df, X, [k], p)
+                f5, f15 = fv["fvg5_1"][0] == 1, fv["fvg15_1"][0] == 1
+                rows.append({"allumée": df.index[k] + pd.Timedelta(minutes=p["bar"]), "crypto": s, "règle": ri + 1,
+                             "entrée": e, "objectif %": x, "résultat": res,
+                             "sortie": df.index[int(out)] + pd.Timedelta(minutes=p["bar"]) if np.isfinite(out) else pd.NaT,
+                             "€": R * 10, "FVG": "5 + 15 min" if f5 and f15 else "5 min" if f5 else "15 min" if f15 else ""})
+    say(1.0, "Terminé")
+    T = pd.DataFrame(rows)
+    if len(T): T = T.sort_values("allumée", ascending=False).reset_index(drop=True)
+    T.attrs = dict(since=since, n=len(syms), top=top_n, src=src, memes=len(memes & set(U.crypto)))
+    return T
+
+
+def suivi_text(T, fmt=lambda v: f"{v:.6g}"):
+    a = T.attrs; tz = "Europe/Paris"
+    head = (f"📒 SUIVI RÉEL des 2 règles du scanner depuis le {a['since'].tz_convert(tz):%d/%m %H:%M} (règles figées ce jour-là) · "
+            f"top {a['top']} par volume d'aujourd'hui ({a['n']} cryptos sans BTC ni meme coins) · € = gagnés ou perdus pour 10 € risqués, frais compris "
+            "(objectif = +20 €, stop = −10 €) · entrée au prix de clôture de la bougie du signal.")
+    if not len(T): return head + "\nAucun signal depuis."
+    def tot(X, lab):
+        d = X[X["€"].notna()]
+        if not len(d): return f"{lab} : aucun trade terminé"
+        return (f"{lab} : {len(d)} trades terminés · total {d['€'].sum():+.1f} € · {d['€'].mean():+.2f} € par trade · "
+                f"objectif {(d.résultat == '✅ objectif').mean() * 100:.0f} %, stop {(d.résultat == '❌ stop').mean() * 100:.0f} %")
+    L = [head, tot(T, "Tous les signaux"), tot(T[T.FVG == ""], "Sans ceux à objectif dans un FVG (ceux que le scanner disait de prendre)"),
+         f"En cours : {(T.résultat == 'en cours').sum()} · test sur un an : environ +1,1 € par trade (sur "
+         f"{(pd.Timestamp.now(tz='UTC') - a['since']).days} jours, l'écart peut être grand)", ""]
+    for r in T.itertuples():
+        L.append(f"{r.allumée.tz_convert(tz):%d/%m %H:%M} · {r.crypto} · règle {r.règle} · entrée {fmt(r.entrée)} · objectif +{r._5:.1f} % · "
+                 f"{r.résultat}" + (f" ({r.sortie.tz_convert(tz):%d/%m %H:%M})" if pd.notna(r.sortie) else "")
+                 + (f" · {r._8:+.1f} €" if np.isfinite(r._8) else "") + (f" · ⚠️ FVG {r.FVG} : passé" if r.FVG else ""))
+    return "\n".join(L)
