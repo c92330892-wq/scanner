@@ -455,7 +455,9 @@ def _ligne(X, k, lab, need=None):
     du = X[f"d{k}"].median()
     return (f"   {flag} {lab}{f' (il faut {need:.0f} %)' if need else ''} : tout {g['m']:+.2f}{mg(g)} € ({g['n']} trades, "
             f"{g['win']:.0f} % gagnants) · A {fa} · B {fb}" + (f" · durée médiane {_dur(du)}" if np.isfinite(du) else "")
-            + f" · avec 0,2 % de glissement : {es['m']:+.2f} €")
+            + f" · avec 0,2 % de glissement : {es['m']:+.2f} €"
+            + (f" · {(X.mmix == 'moitié').mean() * 100:.0f} % ont touché +5 % puis le stop (≈ 0 €, comptés non gagnants)"
+               if k == "mix" and "mmix" in X else ""))
 
 
 def _report(V, live, miss, hist):
