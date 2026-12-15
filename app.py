@@ -6,12 +6,12 @@ import streamlit as st
 
 import importlib
 
-import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv
+import data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, combos, macro, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv, crash
 import analyse as an
 
 # Streamlit garde les modules en mémoire entre deux mises à jour : on les recharge à chaque exécution
 # pour que la page et le moteur soient toujours de la même version (évite un mélange ancien / nouveau code).
-for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv, an):
+for _m in (data, setups, lecture, positions, news, verify, monsetup, flows, perf, precurseurs, macro, combos, allumage, narratifs, pumps, etude, strategies, quotidien, rsidiv, crash, an):
     importlib.reload(_m)
 fp = lecture.fmt_price
 
@@ -868,3 +868,37 @@ with tab6:
                     if i_ in RDs["ex"]:
                         st.plotly_chart(_rd_chart(r_, RDs["ex"][i_], i_, tf_r), width="stretch", config={"displayModeBar": False}, key=f"rd_ex_{i_}")
 
+    # ---------- 💥 Reprise après crash ----------
+    st.markdown("---")
+    st.markdown("**💥 Reprise après crash (divergence RSI 30 min puis cassure de la droite baissière du prix)**")
+    st.caption(f"Crash = clôture 30 min au moins {crash.CHUTE} % sous le plus haut des 24 h. Pendant 4 jours : creux 1 = RSI 30 min le plus bas "
+               "des 24 h après le crash (< 30), creux 2 = plus bas plus bas au moins 12 h après, avec un RSI au moins 5 points plus haut, "
+               "puis achat quand une bougie 30 min clôture au-dessus de la droite des sommets descendants du prix. Stop sous le creux 2 "
+               "(−2 à −8 %) ou −5 %, objectifs +5 %, +10 %, moitié / moitié, ou remontée de 25 / 50 % de la chute. 0,1 % par ordre. "
+               "Durée : comme le test RSI (20 à 40 minutes pour 200 cryptos) ; garde l'écran allumé.")
+    cr_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "201 à 300", "301 à 500", "Ma liste"],
+                       index=4, horizontal=True, key="cr_mode")
+    cr_list = st.text_input("Ma liste", value=rsidiv.DEFAULT, key="cr_list") if cr_mode == "Ma liste" else None
+    cr_per = st.radio("Période", ["12 derniers mois", "12 mois d'avant (contrôle)"], horizontal=True, key="cr_per")
+    if st.button("💥 Lancer le test reprise après crash", key="cr_go", width="stretch"):
+        bar = st.progress(0.0, text="Liste des cryptos…")
+        try:
+            dec_ = 365 if cr_per.startswith("12 mois d'avant") else 0
+            if cr_list is not None: syms_ = data.parse_list(cr_list)
+            elif cr_mode == "201 à 300": syms_ = rsidiv.top(300)[0][200:]
+            elif cr_mode == "301 à 500": syms_ = rsidiv.top(500)[0][300:]
+            else: syms_ = rsidiv.top(int(cr_mode.split()[1]))[0]
+            T_, E_, L_, M_, H_ = crash.run(syms_, decal=dec_, progress=lambda i, n: bar.progress(i / n, text=f"Lecture et calcul… {i}/{n} cryptos"))
+            st.session_state.res_cr = dict(T=T_, E=E_, L=L_, M=M_, H=H_, v=crash.VERSION, decal=dec_,
+                                           univ=cr_mode if cr_list is None else "ma liste")
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_cr = None
+        bar.empty()
+    CRs = st.session_state.get("res_cr")
+    if CRs and CRs.get("v") != crash.VERSION:
+        st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
+    elif CRs:
+        rep_ = (f"Cryptos : {CRs['univ']}\n" + ("🔁 PÉRIODE DE CONTRÔLE (les 12 mois d'avant)\n" if CRs.get("decal") else "")
+                + crash.report(CRs["T"], CRs["E"], CRs["L"], CRs["M"], CRs["H"]))
+        with st.expander("📋 Résultat à copier (reprise après crash)", expanded=True):
+            st.code(rep_, language=None)
