@@ -494,7 +494,8 @@ with tab6:
     st.markdown("**📉 Test de la règle 🔥 (RSI 1 h sous 30, divergence RSI 15 min, grosse chute)**")
     st.caption("Rejoue la règle 🔥 du scan sur un an : RSI 1 h < 30, divergence haussière 15 min, clôture du creux 2 au moins "
                f"{rsidiv.CHUTE} % sous le plus haut des 24 h → achat, stop −5 %, objectifs +2 à +10 % et moitié +5 % / moitié +10 %. "
-               "Le signal simple (sans grosse chute) est donné pour comparer. 1 an de bougies 15 min, 0,1 % par ordre. BTC et ETH "
+               "Le signal simple (sans grosse chute) est donné pour comparer. 🧪 Test temporaire : la même règle quand la chute de "
+               f"{rsidiv.CHUTE} % a eu lieu à un moment des 48 h d'avant, même si le prix est remonté au creux 2. 1 an de bougies 15 min, 0,1 % par ordre. BTC et ETH "
                "ne sont pas tradées. Long : 10 à 20 minutes pour le top 100, 20 à 40 minutes pour 200 cryptos ; garde l'écran allumé.")
     rd_mode = st.radio("Cryptos (capitalisation, sans BTC ni ETH)", ["Top 100", "Top 200", "Top 300", "201 à 300", "301 à 500", "Ma liste"], index=1,
                        horizontal=True, key="rd_mode",
