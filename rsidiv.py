@@ -346,29 +346,15 @@ def top(n=TOP_N):
     return L, f"top {n} par {lab}, sans {' ni '.join(NO_TRADE)}" + (f" (seulement {len(L)} reçues)" if len(L) < n else "")
 
 
-def _rsi5(sym):
-    """RSI 14 de la dernière bougie 5 min clôturée (300 bougies = 25 h de recul), NaN sans données."""
-    df, _ = data.candles(sym, "5m", 300, fetchers=(data.candles_binance, data.candles_gate, data.candles_okx))
-    if df is None or len(df) < 100: return np.nan
-    return float(rsi(df.close).iat[-1])
-
-
-def scan(syms, workers=8, progress=None, rsi5=()):
-    """État actuel de chaque crypto dans la méthode (10 jours de bougies 15 min suffisent). rsi5 : cryptos pour lesquelles on lit
-    aussi le RSI 5 min (une requête de plus chacune). Renvoie (états triés, sans données)."""
+def scan(syms, workers=8, progress=None):
+    """État actuel de chaque crypto dans la méthode (10 jours de bougies 15 min suffisent). Renvoie (états triés, sans données)."""
     out, miss = [], [f"{s} (pas tradée)" for s in syms if s in NO_TRADE]
     syms = [s for s in syms if s not in NO_TRADE]
-    r5 = set(rsi5) & set(syms)
     with ThreadPoolExecutor(workers) as pool:
-        futs = [(s, pool.submit(_coin, s, 10), pool.submit(_rsi5, s) if s in r5 else None) for s in syms]
-        for i, (s, fu, f5) in enumerate(futs):
+        futs = [(s, pool.submit(_coin, s, 10)) for s in syms]
+        for i, (s, fu) in enumerate(futs):
             try:
-                st_ = fu.result()[3]
-                try:
-                    st_["rsi5"] = f5.result() if f5 is not None else np.nan
-                except Exception:
-                    st_["rsi5"] = np.nan
-                out.append(st_)
+                out.append(fu.result()[3])
             except Exception as e:
                 miss.append(f"{s} ({str(e)[:100] or type(e).__name__})")
             if progress: progress((i + 1) / len(futs), f"{i + 1}/{len(futs)} cryptos lues")
