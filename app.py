@@ -73,7 +73,8 @@ with tab7:
                 syms_, src_ = rsidiv.top()
             else:
                 syms_, src_ = data.parse_list(rs_list), "ma liste"
-            S_, M_ = rsidiv.scan(syms_, progress=lambda f, t: bar.progress(min(f, 1.0), t))
+            S_, M_ = rsidiv.scan(syms_, progress=lambda f, t: bar.progress(min(f, 1.0), t),
+                                 rsi5=syms_[:200] if rs_list is None else syms_)       # RSI 5 min : top 200 (ou ta liste)
             st.session_state.res_rs = dict(S=S_, miss=M_, v=rsidiv.VERSION, src=src_, n=len(syms_),
                                            rang={s: i + 1 for i, s in enumerate(syms_)} if rs_list is None else {})
         except Exception as e:
@@ -109,28 +110,35 @@ with tab7:
                                 f"−{rsidiv.CHUTE} % depuis le plus haut des 24 h), puis vérifier le RSI 15 min (≥ {x.rsi_min:.0f} au minimum)  \n{x.état}")
                 else:
                     st.markdown(f"🟠 **{x.crypto}** (chute 24 h {x.chute:+.0f} %) : RSI 1 h sous 30, attendre la divergence 15 min  \n{x.état}")
-        # 📉 RSI 1 h < 30 dans le top 200 : liste pour info (pas un signal testé)
+        # 📉 RSI < 30 dans le top 200, au pas de temps choisi, avec les RSI des 2 autres pas de temps : liste pour info
         rg_ = RS.get("rang", {})
         Q_ = S_.assign(rang=S_.crypto.map(rg_)) if rg_ else S_.assign(rang=np.nan)
         if rg_: Q_ = Q_[Q_.rang <= 200]
-        live_ = Q_.rsi1h_live if "rsi1h_live" in Q_ else pd.Series(np.nan, index=Q_.index)
-        Q_ = Q_[(Q_.rsi1h < 30) | (live_ < 30)]
+        for c_ in ("rsi1h_live", "rsi5"):
+            if c_ not in Q_: Q_ = Q_.assign(**{c_: np.nan})
         with st.container(border=True):
-            st.markdown(f"**📉 RSI 1 h sous 30 {'dans le top 200' if rg_ else 'dans ta liste'} ({len(Q_)})**")
-            st.caption("RSI 1 h de la dernière heure clôturée sous 30, ou de l'heure en cours (pas encore clôturée, peut remonter). "
-                       "C'est l'étape 1 de la méthode : pour info seulement, pas un signal d'achat. Seuls les 🔥 ont tenu dans les tests.")
+            tf_ = st.radio("RSI sous 30 en", ["1 h", "15 min", "5 min"], horizontal=True, key="rs30_tf")
+            col_ = {"1 h": "rsi1h", "15 min": "rsi15", "5 min": "rsi5"}[tf_]
+            sel_ = (Q_.rsi1h < 30) | (Q_.rsi1h_live < 30) if tf_ == "1 h" else Q_[col_] < 30
+            Q_ = Q_[sel_].sort_values([col_, "rsi1h_live"] if tf_ == "1 h" else col_)          # le plus survendu d'abord
+            st.markdown(f"**📉 RSI {tf_} sous 30 {'dans le top 200' if rg_ else 'dans ta liste'} ({len(Q_)})**")
+            st.caption("Dernière bougie clôturée de chaque pas de temps (en 1 h : aussi l'heure en cours, pas encore clôturée, qui peut "
+                       "remonter). Les 2 autres RSI sont affichés à côté. Pour info seulement, pas un signal d'achat : seuls les 🔥 ont tenu "
+                       "dans les tests.")
+            if "rsi5" not in S_ or S_.rsi5.isna().all():
+                st.caption("RSI 5 min absent : relance le scan (il est lu depuis la dernière mise à jour de l'app).")
             if len(Q_):
-                Q_ = Q_.sort_values(["rsi1h", "rsi1h_live"] if "rsi1h_live" in Q_ else "rsi1h")      # le plus survendu d'abord
-                st.dataframe(pd.DataFrame({"crypto": Q_.crypto, "rang": Q_.rang.map(lambda v: f"{v:.0f}" if np.isfinite(v) else "–"),
-                                           "RSI 1 h clôturé": Q_.rsi1h.round(1),
-                                           "RSI 1 h en cours": Q_.rsi1h_live.round(1) if "rsi1h_live" in Q_ else np.nan,
-                                           "RSI 15 min": Q_.rsi15.round(1),
-                                           "chute 24 h": Q_.chute.map(lambda v: f"{v:+.0f} %" if np.isfinite(v) else "–"),
-                                           "prix": Q_.prix.map(fp),
-                                           "🔥": ["oui" if c in set(F_.crypto) else "–" for c in Q_.crypto]}),
-                             hide_index=True, width="stretch")
+                cols_ = {"1 h": ("RSI 1 h", Q_.rsi1h), "15 min": ("RSI 15 min", Q_.rsi15), "5 min": ("RSI 5 min", Q_.rsi5)}
+                order_ = [tf_] + [k for k in ("1 h", "15 min", "5 min") if k != tf_]
+                tab_ = {"crypto": Q_.crypto, "rang": Q_.rang.map(lambda v: f"{v:.0f}" if np.isfinite(v) else "–")}
+                for k in order_:
+                    tab_[cols_[k][0]] = cols_[k][1].round(1)
+                    if k == "1 h": tab_["RSI 1 h en cours"] = Q_.rsi1h_live.round(1)
+                tab_.update({"chute 24 h": Q_.chute.map(lambda v: f"{v:+.0f} %" if np.isfinite(v) else "–"), "prix": Q_.prix.map(fp),
+                             "🔥": ["oui" if c in set(F_.crypto) else "–" for c in Q_.crypto]})
+                st.dataframe(pd.DataFrame(tab_), hide_index=True, width="stretch")
             else:
-                st.caption("Aucune crypto du top 200 avec un RSI 1 h sous 30 en ce moment.")
+                st.caption(f"Aucune crypto {'du top 200' if rg_ else 'de ta liste'} avec un RSI {tf_} sous 30 en ce moment.")
     if RS and RS.get("v") == rsidiv.VERSION and RS["miss"]:
         with st.expander(f"Sans données ({len(RS['miss'])}) : pas cotées en USDT sur Binance, Gate ou OKX, ou moins de 10 jours"):
             st.caption(" · ".join(RS["miss"]))
