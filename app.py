@@ -109,6 +109,28 @@ with tab7:
                                 f"−{rsidiv.CHUTE} % depuis le plus haut des 24 h), puis vérifier le RSI 15 min (≥ {x.rsi_min:.0f} au minimum)  \n{x.état}")
                 else:
                     st.markdown(f"🟠 **{x.crypto}** (chute 24 h {x.chute:+.0f} %) : RSI 1 h sous 30, attendre la divergence 15 min  \n{x.état}")
+        # 📉 RSI 1 h < 30 dans le top 200 : liste pour info (pas un signal testé)
+        rg_ = RS.get("rang", {})
+        Q_ = S_.assign(rang=S_.crypto.map(rg_)) if rg_ else S_.assign(rang=np.nan)
+        if rg_: Q_ = Q_[Q_.rang <= 200]
+        live_ = Q_.rsi1h_live if "rsi1h_live" in Q_ else pd.Series(np.nan, index=Q_.index)
+        Q_ = Q_[(Q_.rsi1h < 30) | (live_ < 30)]
+        with st.container(border=True):
+            st.markdown(f"**📉 RSI 1 h sous 30 {'dans le top 200' if rg_ else 'dans ta liste'} ({len(Q_)})**")
+            st.caption("RSI 1 h de la dernière heure clôturée sous 30, ou de l'heure en cours (pas encore clôturée, peut remonter). "
+                       "C'est l'étape 1 de la méthode : pour info seulement, pas un signal d'achat. Seuls les 🔥 ont tenu dans les tests.")
+            if len(Q_):
+                Q_ = Q_.sort_values(["rsi1h", "rsi1h_live"] if "rsi1h_live" in Q_ else "rsi1h")      # le plus survendu d'abord
+                st.dataframe(pd.DataFrame({"crypto": Q_.crypto, "rang": Q_.rang.map(lambda v: f"{v:.0f}" if np.isfinite(v) else "–"),
+                                           "RSI 1 h clôturé": Q_.rsi1h.round(1),
+                                           "RSI 1 h en cours": Q_.rsi1h_live.round(1) if "rsi1h_live" in Q_ else np.nan,
+                                           "RSI 15 min": Q_.rsi15.round(1),
+                                           "chute 24 h": Q_.chute.map(lambda v: f"{v:+.0f} %" if np.isfinite(v) else "–"),
+                                           "prix": Q_.prix.map(fp),
+                                           "🔥": ["oui" if c in set(F_.crypto) else "–" for c in Q_.crypto]}),
+                             hide_index=True, width="stretch")
+            else:
+                st.caption("Aucune crypto du top 200 avec un RSI 1 h sous 30 en ce moment.")
     if RS and RS.get("v") == rsidiv.VERSION and RS["miss"]:
         with st.expander(f"Sans données ({len(RS['miss'])}) : pas cotées en USDT sur Binance, Gate ou OKX, ou moins de 10 jours"):
             st.caption(" · ".join(RS["miss"]))
