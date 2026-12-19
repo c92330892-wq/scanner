@@ -164,11 +164,17 @@ def _usd(v):
     return f"{v / 1e9:.2f} Md$" if v >= 1e9 else f"{v / 1e6:.1f} M$" if v >= 1e6 else f"{v / 1e3:.0f} k$" if v >= 1e3 else f"{v:.0f} $"
 
 
+@st.cache_data(ttl=600, show_spinner="Lecture de l'historique…")
+def _hl_hist():
+    return liqmap.history()
+
+
 with tab9:
     st.markdown("**⚖️ Où sont les longs et les shorts (Hyperliquid)**")
     st.caption(f"VRAIES positions perp Hyperliquid des {liqmap.N_ACCOUNTS} plus gros comptes (les positions sont publiques sur la "
-               "blockchain) : prix d'entrée, levier et prix de liquidation exacts. Photo de maintenant (pas d'historique), "
-               "seulement ces comptes et seulement Hyperliquid : une image des gros joueurs, pas tout le marché.")
+               "blockchain) : prix d'entrée, levier et prix de liquidation exacts. Seulement ces comptes et seulement "
+               "Hyperliquid : une image des gros joueurs, pas tout le marché. Le choix 24 h / 7 jours / 30 jours vient d'une "
+               "photo prise toutes les heures depuis le lancement de l'historique (date d'ouverture à 1 h près).")
     HL_ = st.session_state.get("res_hl")
     go_ = st.button("🔄 Relire les positions Hyperliquid" if HL_ else "⚖️ Lire les positions Hyperliquid (environ 1 minute)",
                     key="lq_go")
@@ -185,6 +191,8 @@ with tab9:
         st.caption(f"Lu à {HL_['t']:%d/%m %H:%M} : {n_acc_} comptes, {len(P_all)} positions. Relis pour mettre à jour.")
         lq_sym = st.text_input("Crypto", placeholder="tape le nom : BTC, TAO, SOL…", key="lq_sym")
         lq_view = st.radio("Prix affiché", ["Prix d'entrée", "Prix de liquidation"], index=1, horizontal=True, key="lq_view")
+        lq_per = st.radio("Positions", list(liqmap.PERIODS), horizontal=True, key="lq_per",
+                          help="Seulement les parts des positions encore ouvertes qui ont été ouvertes (ou augmentées) pendant la période.")
         lq_zone = st.radio("Zone autour du prix actuel", ["± 5 %", "± 10 %", "± 20 %", "tout"], index=1, horizontal=True, key="lq_zone",
                            help="Seules les tranches proches du prix actuel comptent à court terme. Le reste est résumé sous le graphique.")
         sym_ = (data.parse_list(lq_sym) or [""])[0] if lq_sym else ""
@@ -194,6 +202,23 @@ with tab9:
         elif coin_:
             col_ = "entrée" if lq_view == "Prix d'entrée" else "liquidation"
             X_ = P_all[P_all.coin == coin_]
+            h_, herr_ = liqmap.PERIODS[lq_per], False
+            try:
+                tr_, meta_ = _hl_hist() if h_ else (None, None)
+            except Exception as e:
+                st.error(str(e)); h_, herr_, X_ = None, True, X_.iloc[0:0]
+            if h_:
+                deb_, last_ = (pd.Timestamp(meta_[k], unit="s", tz="UTC").tz_convert(TZ) for k in ("debut", "t"))
+                since_ = (HL_["t"] - pd.Timedelta(hours=h_)).timestamp()
+                st.caption(f"Historique depuis le {deb_:%d/%m %H:%M}, dernière photo {last_:%d/%m %H:%M}"
+                           + (f" ({meta_['illisibles']} comptes illisibles)" if meta_.get("illisibles") else "")
+                           + " : ce qui a été ouvert après la dernière photo n'est pas encore compté.")
+                if since_ < meta_["debut"]:
+                    st.warning(f"Pas encore {lq_per.split('ces ')[-1]} d'historique : on ne voit que les positions ouvertes depuis le "
+                               f"{deb_:%d/%m %H:%M}. Celles d'avant comptent comme anciennes.")
+                if HL_["t"].timestamp() - meta_["t"] > 3 * 3600:
+                    st.warning(f"Dernière photo il y a plus de 3 h ({last_:%d/%m %H:%M}) : la tâche horaire GitHub ne tourne plus ?")
+                X_ = liqmap.recent(X_, tr_[tr_.coin == coin_], mids_, since_)
             now_ = mids_.get(coin_, np.nan)
             if mult_ > 1:
                 st.caption(f"{coin_} : cotée par {mult_} sur Hyperliquid, les prix sont ceux de {mult_} {sym_}.")
@@ -206,8 +231,10 @@ with tab9:
             if np.isfinite(now_):
                 st.markdown(f"### Prix actuel {coin_} : {fp(now_)}")
             Xc_ = X_[X_[col_].notna()]
-            if not len(Xc_):
-                st.info(f"Aucune position {coin_} chez ces comptes" + (" avec un prix de liquidation (marge croisée bien couverte)."
+            if herr_:
+                pass
+            elif not len(Xc_):
+                st.info(f"Aucune position {coin_} chez ces comptes" + (f" ({lq_per.lower()})" if h_ else "") + (" avec un prix de liquidation (marge croisée bien couverte)."
                                                                       if len(X_) else "."))
             else:
                 ref_ = ([now_ * (1 - z_), now_ * (1 + z_)] if z_ and np.isfinite(now_) else [Xc_[col_].min(), Xc_[col_].max()]) \
@@ -231,8 +258,8 @@ with tab9:
                     M_ = float(max(B_.short.max(), B_.long.max(), 1))
                     Ll_, Ss_ = Xc_[Xc_["côté"] == "long"], Xc_[Xc_["côté"] == "short"]      # ce qui est sur le graphique
                     # en haut : « Shorts » à gauche, « Longs » à droite, et juste dessous le montant encore ouvert de chaque côté
-                    for xp_, nm_, v_, n_, c_ in ((0.25, "Shorts", Ss_["encore ouvert $"].sum(), len(Ss_), "#e0525a"),
-                                                 (0.75, "Longs", Ll_["encore ouvert $"].sum(), len(Ll_), "#2e9e5b")):
+                    for xp_, nm_, v_, n_, c_ in ((0.25, "Shorts", Ss_["encore ouvert $"].sum(), Ss_.compte.nunique(), "#e0525a"),
+                                                 (0.75, "Longs", Ll_["encore ouvert $"].sum(), Ll_.compte.nunique(), "#2e9e5b")):
                         fig.add_annotation(x=xp_, y=1.0, xref="paper", yref="paper", yanchor="bottom", showarrow=False,
                                            text=f"<b>{nm_}</b><br>{_usd(v_)} encore ouverts ({n_} comptes)" + (f"<br>dans la zone {lq_zone}" if z_ else ""), font=dict(color=c_, size=14))
                     tv_ = np.linspace(-M_, M_, 5)
@@ -248,7 +275,8 @@ with tab9:
                                       yaxis=dict(title=None, tickformat="~g",
                                                  range=[now_ * (1 - z_), now_ * (1 + z_)] if z_ and np.isfinite(now_) else None),
                                       dragmode=False)
-                    st.markdown(f"**{coin_} · {'où elles ont été ouvertes' if col_ == 'entrée' else 'où elles seraient liquidées'}**")
+                    st.markdown(f"**{coin_} · {'où elles ont été ouvertes' if col_ == 'entrée' else 'où elles seraient liquidées'}"
+                                + (f" · {lq_per.lower()}" if h_ else "") + "**")
                     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
                     txt_ = []
                     if col_ == "liquidation":

@@ -1,0 +1,37 @@
+# Photo des positions Hyperliquid toutes les heures (hlsnap.py) → branche « data », dossier hl/.
+# La branche data est remplacée à chaque fois (un seul commit) : le dépôt ne grossit pas, et l'app (branche main) ne redémarre pas.
+name: Photo Hyperliquid
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: hlsnap
+  cancel-in-progress: false
+jobs:
+  snap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet pandas numpy requests
+      - name: Photo précédente
+        run: |
+          mkdir -p out
+          if git fetch --depth=1 origin data; then git archive FETCH_HEAD hl | tar -x -C out; else echo "pas encore de branche data"; fi
+      - name: Nouvelle photo
+        run: python hlsnap.py out/hl
+      - name: Publication
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd out
+          git init -q -b data
+          git add hl
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "photo $(date -u +%FT%H:%MZ)"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data

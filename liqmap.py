@@ -102,3 +102,36 @@ def buckets(P, col, step):
     full = np.round(np.arange(T.index.min(), T.index.max() + step / 2, step), 10)
     T = T.reindex(full, fill_value=0.0) if len(full) <= 400 else T
     return T.rename_axis("prix").reset_index()[["prix", "short", "long"]]
+
+
+# ---------- historique : photos horaires faites par GitHub Actions (hlsnap.py), lues sur la branche « data » ----------
+HIST = "https://raw.githubusercontent.com/c92330892-wq/scanner/data/hl/"
+KEY = ["compte", "coin", "côté"]
+PERIODS = {"Toutes les positions ouvertes": None, "Ouvertes ces 24 h": 24, "Ouvertes ces 7 jours": 24 * 7, "Ouvertes ces 30 jours": 24 * 30}
+
+
+def history():
+    """(tranches, meta) des photos horaires : quand chaque position encore ouverte a été ouverte ou augmentée, et à quel prix."""
+    import io
+    m = SESSION.get(HIST + "meta.json", timeout=30)
+    if m.status_code == 404: raise RuntimeError("historique pas encore créé : la première photo horaire n'a pas encore tourné.")
+    if m.status_code != 200: raise RuntimeError(f"historique illisible (HTTP {m.status_code}) : réessaie dans une minute.")
+    r = SESSION.get(HIST + "tranches.csv.gz", timeout=60)
+    if r.status_code != 200: raise RuntimeError(f"historique illisible (HTTP {r.status_code}) : réessaie dans une minute.")
+    return pd.read_csv(io.BytesIO(r.content), compression="gzip"), m.json()
+
+
+def recent(P, tr, mids, since):
+    """Parts des positions ENCORE OUVERTES (photo P de maintenant) ouvertes ou augmentées depuis `since` (secondes),
+    au format de P : entrée = prix de la tranche, liquidation/levier = ceux de la position, montant au prix actuel.
+    Si la position a été réduite depuis la dernière photo, ses tranches sont réduites au prorata ; si elle a grossi depuis,
+    la partie ajoutée n'est pas encore datée (prochaine photo)."""
+    cols = list(P.columns)
+    tot = tr.groupby(KEY, as_index=False).taille.sum().rename(columns={"taille": "tot"})
+    R = tr[tr.t.notna() & (tr.t >= since)].merge(tot, on=KEY) \
+        .merge(P[KEY + ["taille", "liquidation", "levier"]].rename(columns={"taille": "live"}), on=KEY)
+    if not len(R): return P.iloc[0:0]
+    sz = R.taille * (R.live / R.tot).clip(upper=1.0)
+    px = R.coin.map(mids).astype(float)
+    return pd.DataFrame({"compte": R.compte, "coin": R.coin, "côté": R["côté"], "taille": sz, "entrée": R.prix,
+                         "liquidation": R.liquidation, "levier": R.levier, "encore ouvert $": sz * px})[cols]
