@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 import data
 from setups import rsi
 
-VERSION = 24
+VERSION = 25
 COST = 0.001
 DAYS = 365
 WIN = 48 * 4          # 48 h de surveillance après le signal 1 (bougies 15 min)
@@ -68,26 +68,6 @@ def _stop(E, p2, var):
     return E * (1 - STOP)
 
 
-NERV_DAYS = 7          # test nervosité (19/12) : amplitude moyenne d'une heure sur les 7 jours d'avant
-SLIP_VOL = ((50e6, 0.001), (10e6, 0.002), (0.0, 0.004))   # glissement par ordre selon le volume 24 h ($) : ≥ 50 M$, 10-50 M$, < 10 M$
-
-
-def nervosite(df, per_h):
-    """(nervosité, volume 24 h $) à la clôture de chaque bougie, avec seulement le passé.
-    Nervosité = amplitude moyenne d'une heure glissante (plus haut − plus bas de la dernière heure, en % de la clôture),
-    moyenne sur les 7 jours d'avant (au moins 3 jours de données). per_h = bougies par heure (4 en 15 min, 12 en 5 min)."""
-    amp = (df.high.rolling(per_h).max() - df.low.rolling(per_h).min()) / df.close * 100
-    nv = amp.rolling(NERV_DAYS * 24 * per_h, min_periods=3 * 24 * per_h).mean().to_numpy()
-    v = df.vol_usd if "vol_usd" in df and df.vol_usd.notna().mean() > 0.5 else df.volume * df.close
-    return nv, v.rolling(24 * per_h, min_periods=12 * per_h).sum().to_numpy()
-
-
-def slip_of(vol24):
-    """Glissement par ordre selon le volume 24 h (volume inconnu : le plus fort)."""
-    v = np.nan_to_num(np.asarray(vol24, dtype=float), nan=0.0)
-    return np.select([v >= a for a, _ in SLIP_VOL], [b for _, b in SLIP_VOL], SLIP_VOL[-1][1])
-
-
 def _trade(o, h, l, f, E, S=None, tg=TARGETS):
     """Pour chaque objectif : (résultat net %, motif, bougie de sortie), ou None si ni objectif ni stop touché (en cours).
     Achat à l'ouverture E de la bougie f, sans limite de temps. Dans une même bougie, le stop passe avant l'objectif
@@ -129,7 +109,6 @@ def _coin(sym, days, decal=0, tf=15):
     win, gap = 48 * NB, (2, 4 * NB)                      # 48 h de surveillance ; creux 2 de 2 bougies à 4 h après le creux 1
     Ti = d15.index
     To, Th, Tl = (d15[k].to_numpy() for k in ("open", "high", "low"))
-    NERV, VOL24 = nervosite(d15, 4)                      # connues à la clôture de chaque bougie 15 min
     idx = df.index
 
     def tb(i):
@@ -226,8 +205,7 @@ def _coin(sym, days, decal=0, tf=15):
                 S = _stop(E, l[p2], var)
                 X = _trade(To, Th, Tl, ft, E, S, tg=TARGETS if var == "ch20" else MAIN)
                 risk = -_net(S, E)                            # perte nette au stop, en %
-                r = dict(info, t=idx[f], E=E, S=S, risque=risk,
-                         nerv=NERV[ft - 1] if ft >= 1 else np.nan, vol24=VOL24[ft - 1] if ft >= 1 else np.nan)   # avant l'achat
+                r = dict(info, t=idx[f], E=E, S=S, risque=risk)
                 if var == "base": r["reb"], r["treb"] = rebond(ft, E)
                 for t, x in X.items():
                     k = _k(t)
@@ -471,38 +449,6 @@ def _ligne(X, k, lab, need=None):
                if k == "mix" and "mmix" in X else ""))
 
 
-def _slipv(X, k):
-    """€ pour 10 € risqués avec un glissement par ordre qui dépend du volume 24 h de la crypto à l'achat (SLIP_VOL)."""
-    sl = slip_of(X.vol24)
-    q = (1 + X[f"r{k}"].to_numpy() / 100) * (1 + COST) / (1 - COST)
-    adj = lambda x: x * (1 - COST - sl) / (1 + COST + sl) - 1
-    return pd.Series(adj(q) / -adj((X.S / X.E).to_numpy()) * 10, index=X.index)
-
-
-NERV_LAB = ("calmes", "moyennes", "nerveuses")
-
-
-def nerv_lines(X, k, lab):
-    """Test nervosité (19/12) : trades coupés en 3 groupes de même taille selon la nervosité AVANT l'achat ; € pour 10 € risqués,
-    avec un glissement selon le volume. Règle fixée avant les résultats : nerveuses − calmes > sa marge d'erreur."""
-    X = X[X.nerv.notna() & X[f"e{k}"].notna()]
-    if len(X) < 3 * 10: return [f"   {lab} : trop peu de trades ({len(X)})"]
-    X = X.assign(_g=pd.qcut(X.nerv.rank(method="first"), 3, labels=NERV_LAB), _s=_slipv(X, k))
-    L, G = [f"   {lab} ({len(X)} trades)"], {}
-    for g, Y in X.groupby("_g", observed=True):
-        a, b = _agg(Y, f"e{k}"), _agg(Y, "_s"); G[g] = b
-        L.append(f"   • {g} (amplitude d'une heure {Y.nerv.min():.1f} à {Y.nerv.max():.1f} %, volume 24 h médian "
-                 f"{Y.vol24.median() / 1e6:.0f} M$) : {a['m']:+.2f} ± {a['marge']:.2f} € · avec glissement selon le volume "
-                 f"{b['m']:+.2f} ± {b['marge']:.2f} € · {a['n']} trades, {a['win']:.0f} % gagnants, "
-                 f"{(Y[f'm{k}'] == 'stop').mean() * 100:.0f} % stoppés")
-    d = G["nerveuses"]["m"] - G["calmes"]["m"]
-    mg = float(np.hypot(G["nerveuses"]["marge"], G["calmes"]["marge"]))
-    vd = ("✅ nerveuses MEILLEURES, au-delà de la marge" if d - mg > 0 else "❌ nerveuses MOINS bonnes, au-delà de la marge"
-          if d + mg < 0 else "≈ pas de différence nette (dans la marge d'erreur)")
-    L.append(f"   ➜ nerveuses − calmes (avec glissement) : {d:+.2f} ± {mg:.2f} € par trade · {vd}")
-    return L
-
-
 def _report(V, live, miss, hist):
     if not len(V): return "Aucun trade : pas de données ou pas de signal." + ("\nSans données : " + " · ".join(miss) if miss else "")
     T = V[V["var"] == "base"].copy()
@@ -551,13 +497,5 @@ def _report(V, live, miss, hist):
             L.append("   " + _grp("", "objectif +5 %", X, "e5", "€").strip())
             if len(rb):
                 L.append(f"   remonte avant le stop : médiane +{rb.median():.1f} % (atteint en {_dur(X.treb.median())}) · {pr}")
-    if "nerv" in V:
-        L += ["", "🧪 TEST NERVOSITÉ (19/12) : nervosité = amplitude moyenne d'une heure (plus haut − plus bas) sur les 7 jours AVANT "
-                  "l'achat. Trades coupés en 3 groupes de même taille. Glissement par ordre : 0,1 % si volume 24 h ≥ 50 M$, 0,2 % de "
-                  "10 à 50 M$, 0,4 % sous 10 M$ (volume d'une seule plateforme : prudent). Règle fixée avant les résultats : les "
-                  "nerveuses doivent battre les calmes d'au moins la marge d'erreur, avec glissement, dans les 4 tests (top 300 et "
-                  "301-500, 12 derniers mois et contrôle) ou une fois regroupés, sans changer de sens."]
-        L += nerv_lines(F, "mix", "🔥 règle grosse chute, moitié +5 % / moitié +10 %")
-        L += nerv_lines(T, "5", "signal simple, objectif +5 % (pour comparer)")
     if miss: L += ["", "Sans données (crypto exclue du test) : " + " · ".join(miss)]
     return "\n".join(L)
