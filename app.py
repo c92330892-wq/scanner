@@ -211,18 +211,22 @@ with tab9:
                     fig.add_bar(y=y_, x=B_.long, orientation="h", name="Longs", marker_color="#2e9e5b", width=step_ * 0.85,
                                 customdata=np.c_[lab_, [_usd(v) for v in B_.long]], hovertemplate="%{customdata[0]} : longs %{customdata[1]}<extra></extra>")
                     M_ = float(max(B_.short.max(), B_.long.max(), 1))
+                    Ll_, Ss_ = X_[X_["côté"] == "long"], X_[X_["côté"] == "short"]
+                    # en haut : « Shorts » à gauche, « Longs » à droite, et juste dessous le montant encore ouvert de chaque côté
+                    for xp_, nm_, v_, c_ in ((0.25, "Shorts", Ss_["encore ouvert $"].sum(), "#e0525a"),
+                                             (0.75, "Longs", Ll_["encore ouvert $"].sum(), "#2e9e5b")):
+                        fig.add_annotation(x=xp_, y=1.0, xref="paper", yref="paper", yanchor="bottom", showarrow=False,
+                                           text=f"<b>{nm_}</b><br>{_usd(v_)} encore ouverts", font=dict(color=c_, size=14))
                     tv_ = np.linspace(-M_, M_, 5)
                     fig.add_hline(y=now_, line_dash="dash", line_color="#888",
                                   annotation_text=f"prix actuel {fp(now_)}", annotation_position="top left")
                     fig.add_vline(x=0, line_color="#333", line_width=1)
-                    fig.update_layout(barmode="overlay", height=max(420, 16 * len(B_) + 140), margin=dict(l=10, r=10, t=40, b=10),
-                                      legend=dict(orientation="h", y=1.06, x=0.5, xanchor="center"),
+                    fig.update_layout(barmode="overlay", height=max(420, 16 * len(B_) + 140), margin=dict(l=10, r=10, t=70, b=10),
+                                      showlegend=False,
                                       xaxis=dict(tickvals=tv_, ticktext=[_usd(v) for v in tv_], range=[-M_ * 1.05, M_ * 1.05]),
                                       yaxis=dict(title=None, tickformat="~g"), dragmode=False)
-                    st.markdown(f"**{sym_} · {lq_per} · {'où elles ont été ouvertes' if col_ == 'entrée' else 'où elles seraient liquidées'}**  "
-                                "\n← shorts · longs →")
+                    st.markdown(f"**{sym_} · {lq_per} · {'où elles ont été ouvertes' if col_ == 'entrée' else 'où elles seraient liquidées'}**")
                     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
-                    Ll_, Ss_ = X_[X_["côté"] == "long"], X_[X_["côté"] == "short"]
                     txt_ = [f"Encore ouverts (estimés) : longs {_usd(Ll_['encore ouvert $'].sum())}, shorts {_usd(Ss_['encore ouvert $'].sum())} · "
                             f"ouverts sur la période : longs {_usd(P_[P_['côté'] == 'long']['ouvert $'].sum())}, "
                             f"shorts {_usd(P_[P_['côté'] == 'short']['ouvert $'].sum())}."]
