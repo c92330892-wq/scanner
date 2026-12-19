@@ -165,43 +165,50 @@ def _usd(v):
 
 
 with tab9:
-    st.markdown("**⚖️ Où sont les longs et les shorts**")
-    st.caption("Positions futures ESTIMÉES (Gate futures, données publiques) : chaque hausse des positions ouvertes est placée au "
-               "prix du moment, partagée entre longs et shorts selon les acheteurs / vendeurs agressifs ; leviers supposés 10× à 100× ; "
-               "une position disparaît quand le prix touche sa liquidation, et les fermetures retirent la même part partout. "
-               "Seules les positions ouvertes pendant la période choisie sont comptées. Une image du marché, pas les vraies positions.")
-    lq_sym = st.text_input("Crypto", placeholder="tape le nom : BTC, TAO, SOL…", key="lq_sym")
-    c1_, c2_ = st.columns(2)
-    lq_per = c1_.radio("Période", list(liqmap.PERIODS), index=1, horizontal=True, key="lq_per")
-    lq_view = c2_.radio("Prix affiché", ["Prix d'entrée", "Prix de liquidation"], horizontal=True, key="lq_view")
-    sym_ = (data.parse_list(lq_sym) or [""])[0] if lq_sym else ""
-    if sym_:
-        cache_ = st.session_state.setdefault("lq_cache", {})
-        key_ = (sym_, lq_per)
-        if st.button("🔄 Mettre à jour", key="lq_go") or key_ not in cache_:
-            with st.spinner(f"Lecture des positions {sym_} sur Gate futures…"):
-                try:
-                    cache_[key_] = dict(r=liqmap.load(sym_, lq_per), t=pd.Timestamp.now(tz=TZ))
-                except Exception as e:
-                    cache_[key_] = dict(err=str(e), t=pd.Timestamp.now(tz=TZ))
-        C_ = cache_[key_]
-        if "err" in C_:
-            st.error(C_["err"])
-        else:
-            P_, G_, now_ = C_["r"]
+    st.markdown("**⚖️ Où sont les longs et les shorts (Hyperliquid)**")
+    st.caption(f"VRAIES positions perp Hyperliquid des {liqmap.N_ACCOUNTS} plus gros comptes (les positions sont publiques sur la "
+               "blockchain) : prix d'entrée, levier et prix de liquidation exacts. Photo de maintenant (pas d'historique), "
+               "seulement ces comptes et seulement Hyperliquid : une image des gros joueurs, pas tout le marché.")
+    HL_ = st.session_state.get("res_hl")
+    go_ = st.button("🔄 Relire les positions Hyperliquid" if HL_ else "⚖️ Lire les positions Hyperliquid (environ 1 minute)",
+                    key="lq_go")
+    if go_:
+        bar = st.progress(0.0, "Démarrage…")
+        try:
+            HL_ = st.session_state.res_hl = dict(r=liqmap.load(progress=lambda f, t: bar.progress(min(f, 1.0), t)),
+                                                 t=pd.Timestamp.now(tz=TZ))
+        except Exception as e:
+            st.error(str(e))
+        bar.empty()
+    if HL_:
+        P_all, mids_, n_acc_ = HL_["r"]
+        st.caption(f"Lu à {HL_['t']:%d/%m %H:%M} : {n_acc_} comptes, {len(P_all)} positions. Relis pour mettre à jour.")
+        lq_sym = st.text_input("Crypto", placeholder="tape le nom : BTC, TAO, SOL…", key="lq_sym")
+        lq_view = st.radio("Prix affiché", ["Prix d'entrée", "Prix de liquidation"], horizontal=True, key="lq_view")
+        sym_ = (data.parse_list(lq_sym) or [""])[0] if lq_sym else ""
+        coin_, mult_ = liqmap.coin_of(sym_, set(P_all.coin) | set(mids_)) if sym_ else (None, 1)
+        if sym_ and coin_ is None:
+            st.warning(f"{sym_} : pas de position chez ces comptes, ou pas cotée en perp sur Hyperliquid.")
+        elif coin_:
             col_ = "entrée" if lq_view == "Prix d'entrée" else "liquidation"
-            X_ = P_[P_["encore ouvert $"] > 0]
-            if not len(X_):
-                st.info("Aucune position estimée encore ouverte sur cette période (positions ouvertes en baisse, ou toutes fermées).")
+            X_ = P_all[P_all.coin == coin_]
+            now_ = mids_.get(coin_, np.nan)
+            if mult_ > 1:
+                st.caption(f"{coin_} : cotée par {mult_} sur Hyperliquid, les prix sont ceux de {mult_} {sym_}.")
+            Xc_ = X_[X_[col_].notna()]
+            if not len(Xc_):
+                st.info(f"Aucune position {coin_} chez ces comptes" + (" avec un prix de liquidation (marge croisée bien couverte)."
+                                                                      if len(X_) else "."))
             else:
-                lo_, hi_ = min(X_[col_].min(), now_), max(X_[col_].max(), now_)
+                ref_ = [Xc_[col_].min(), Xc_[col_].max()] + ([now_] if np.isfinite(now_) else [])
+                lo_, hi_ = min(ref_), max(ref_)
                 step_ = st.number_input("Pas de prix ($)", min_value=0.0, value=liqmap.nice_step(lo_, hi_), format="%g",
-                                        key=f"lq_step_{sym_}_{lq_per}_{col_}",
+                                        key=f"lq_step_{coin_}_{col_}",
                                         help="Hauteur de chaque tranche de prix. Automatique (environ 30 tranches) ; modifiable.")
                 if step_ <= 0 or (hi_ - lo_) / step_ > 400:
                     st.warning("Pas trop petit : plus de 400 tranches. Augmente-le.")
                 else:
-                    B_ = liqmap.buckets(P_, col_, step_)
+                    B_ = liqmap.buckets(X_, col_, step_)
                     import plotly.graph_objects as go
                     y_ = B_.prix + step_ / 2
                     lab_ = [f"{fp(a)} – {fp(a + step_)}" for a in B_.prix]
@@ -213,41 +220,43 @@ with tab9:
                     M_ = float(max(B_.short.max(), B_.long.max(), 1))
                     Ll_, Ss_ = X_[X_["côté"] == "long"], X_[X_["côté"] == "short"]
                     # en haut : « Shorts » à gauche, « Longs » à droite, et juste dessous le montant encore ouvert de chaque côté
-                    for xp_, nm_, v_, c_ in ((0.25, "Shorts", Ss_["encore ouvert $"].sum(), "#e0525a"),
-                                             (0.75, "Longs", Ll_["encore ouvert $"].sum(), "#2e9e5b")):
+                    for xp_, nm_, v_, n_, c_ in ((0.25, "Shorts", Ss_["encore ouvert $"].sum(), len(Ss_), "#e0525a"),
+                                                 (0.75, "Longs", Ll_["encore ouvert $"].sum(), len(Ll_), "#2e9e5b")):
                         fig.add_annotation(x=xp_, y=1.0, xref="paper", yref="paper", yanchor="bottom", showarrow=False,
-                                           text=f"<b>{nm_}</b><br>{_usd(v_)} encore ouverts", font=dict(color=c_, size=14))
+                                           text=f"<b>{nm_}</b><br>{_usd(v_)} encore ouverts ({n_} comptes)", font=dict(color=c_, size=14))
                     tv_ = np.linspace(-M_, M_, 5)
-                    fig.add_hline(y=now_, line_dash="dash", line_color="#888",
-                                  annotation_text=f"prix actuel {fp(now_)}", annotation_position="top left")
+                    if np.isfinite(now_):
+                        fig.add_hline(y=now_, line_dash="dash", line_color="#888",
+                                      annotation_text=f"prix actuel {fp(now_)}", annotation_position="top left")
                     fig.add_vline(x=0, line_color="#333", line_width=1)
-                    fig.update_layout(barmode="overlay", height=max(420, 16 * len(B_) + 140), margin=dict(l=10, r=10, t=70, b=10),
+                    fig.update_layout(barmode="overlay", height=max(420, 16 * len(B_) + 160), margin=dict(l=10, r=10, t=70, b=10),
                                       showlegend=False,
                                       xaxis=dict(tickvals=tv_, ticktext=[_usd(v) for v in tv_], range=[-M_ * 1.05, M_ * 1.05]),
                                       yaxis=dict(title=None, tickformat="~g"), dragmode=False)
-                    st.markdown(f"**{sym_} · {lq_per} · {'où elles ont été ouvertes' if col_ == 'entrée' else 'où elles seraient liquidées'}**")
+                    st.markdown(f"**{coin_} · {'où elles ont été ouvertes' if col_ == 'entrée' else 'où elles seraient liquidées'}**")
                     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
-                    txt_ = [f"Encore ouverts (estimés) : longs {_usd(Ll_['encore ouvert $'].sum())}, shorts {_usd(Ss_['encore ouvert $'].sum())} · "
-                            f"ouverts sur la période : longs {_usd(P_[P_['côté'] == 'long']['ouvert $'].sum())}, "
-                            f"shorts {_usd(P_[P_['côté'] == 'short']['ouvert $'].sum())}."]
+                    txt_ = []
                     if col_ == "liquidation":
-                        dn_ = B_[(B_.prix + step_ <= now_) & (B_.long > 0)]
-                        up_ = B_[(B_.prix >= now_) & (B_.short > 0)]
-                        if len(dn_):
-                            r_ = dn_.loc[dn_.long.idxmax()]
-                            txt_.append(f"Plus grosse zone de liquidation des LONGS sous le prix : {fp(r_.prix)} – {fp(r_.prix + step_)} "
-                                        f"({_usd(r_.long)}, {(r_.prix + step_ / 2) / now_ * 100 - 100:+.1f} %) : si le prix y descend, "
-                                        "leurs ventes forcées peuvent accélérer la baisse.")
-                        if len(up_):
-                            r_ = up_.loc[up_.short.idxmax()]
-                            txt_.append(f"Plus grosse zone de liquidation des SHORTS au-dessus : {fp(r_.prix)} – {fp(r_.prix + step_)} "
-                                        f"({_usd(r_.short)}, {(r_.prix + step_ / 2) / now_ * 100 - 100:+.1f} %) : si le prix y monte, "
-                                        "leurs rachats forcés peuvent accélérer la hausse.")
-                    if {"long_liq_usd", "short_liq_usd"} <= set(G_.columns):
-                        txt_.append(f"Liquidations réelles publiées par Gate sur la période : longs {_usd(G_.long_liq_usd.sum())}, "
-                                    f"shorts {_usd(G_.short_liq_usd.sum())}.")
-                    st.caption("  \n".join(txt_) + f"  \nLu à {C_['t']:%d/%m %H:%M} · pas de temps des données : "
-                               f"{liqmap.PERIODS[lq_per][1].replace('m', ' min').replace('h', ' h')}.")
+                        nl_ = int(X_[col_].isna().sum())
+                        if nl_: txt_.append(f"{nl_} position{'s' if nl_ > 1 else ''} sans prix de liquidation (marge croisée bien couverte) : non affichée{'s' if nl_ > 1 else ''}.")
+                        if np.isfinite(now_):
+                            dn_ = B_[(B_.prix + step_ <= now_) & (B_.long > 0)]
+                            up_ = B_[(B_.prix >= now_) & (B_.short > 0)]
+                            if len(dn_):
+                                r_ = dn_.loc[dn_.long.idxmax()]
+                                txt_.append(f"Plus grosse zone de liquidation des LONGS sous le prix : {fp(r_.prix)} – {fp(r_.prix + step_)} "
+                                            f"({_usd(r_.long)}, {(r_.prix + step_ / 2) / now_ * 100 - 100:+.1f} %) : si le prix y descend, "
+                                            "leurs ventes forcées peuvent accélérer la baisse.")
+                            if len(up_):
+                                r_ = up_.loc[up_.short.idxmax()]
+                                txt_.append(f"Plus grosse zone de liquidation des SHORTS au-dessus : {fp(r_.prix)} – {fp(r_.prix + step_)} "
+                                            f"({_usd(r_.short)}, {(r_.prix + step_ / 2) / now_ * 100 - 100:+.1f} %) : si le prix y monte, "
+                                            "leurs rachats forcés peuvent accélérer la hausse.")
+                    big_ = X_.sort_values("encore ouvert $", ascending=False).head(5)
+                    txt_.append("Plus grosses positions : " + " · ".join(
+                        f"{r.côté} {_usd(r._8)} entrée {fp(r.entrée)}" + (f" liq. {fp(r.liquidation)}" if np.isfinite(r.liquidation) else "")
+                        + (f" ×{r.levier:.0f}" if np.isfinite(r.levier) else "") for r in big_.itertuples()))
+                    st.caption("  \n".join(txt_))
 
 
 # ======================= SCANNER =======================
