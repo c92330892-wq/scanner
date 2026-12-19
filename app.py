@@ -184,7 +184,9 @@ with tab9:
         P_all, mids_, n_acc_ = HL_["r"]
         st.caption(f"Lu à {HL_['t']:%d/%m %H:%M} : {n_acc_} comptes, {len(P_all)} positions. Relis pour mettre à jour.")
         lq_sym = st.text_input("Crypto", placeholder="tape le nom : BTC, TAO, SOL…", key="lq_sym")
-        lq_view = st.radio("Prix affiché", ["Prix d'entrée", "Prix de liquidation"], horizontal=True, key="lq_view")
+        lq_view = st.radio("Prix affiché", ["Prix d'entrée", "Prix de liquidation"], index=1, horizontal=True, key="lq_view")
+        lq_zone = st.radio("Zone autour du prix actuel", ["± 5 %", "± 10 %", "± 20 %", "tout"], index=1, horizontal=True, key="lq_zone",
+                           help="Seules les tranches proches du prix actuel comptent à court terme. Le reste est résumé sous le graphique.")
         sym_ = (data.parse_list(lq_sym) or [""])[0] if lq_sym else ""
         coin_, mult_ = liqmap.coin_of(sym_, set(P_all.coin) | set(mids_)) if sym_ else (None, 1)
         if sym_ and coin_ is None:
@@ -195,15 +197,24 @@ with tab9:
             now_ = mids_.get(coin_, np.nan)
             if mult_ > 1:
                 st.caption(f"{coin_} : cotée par {mult_} sur Hyperliquid, les prix sont ceux de {mult_} {sym_}.")
+            z_ = {"± 5 %": 0.05, "± 10 %": 0.10, "± 20 %": 0.20}.get(lq_zone)
+            out_ = X_.iloc[0:0]
+            if z_ and np.isfinite(now_):                           # seulement les tranches proches du prix actuel
+                inz_ = X_[col_].between(now_ * (1 - z_), now_ * (1 + z_))
+                out_ = X_[X_[col_].notna() & ~inz_]
+                X_ = X_[inz_ | X_[col_].isna()]
+            if np.isfinite(now_):
+                st.markdown(f"### Prix actuel {coin_} : {fp(now_)}")
             Xc_ = X_[X_[col_].notna()]
             if not len(Xc_):
                 st.info(f"Aucune position {coin_} chez ces comptes" + (" avec un prix de liquidation (marge croisée bien couverte)."
                                                                       if len(X_) else "."))
             else:
-                ref_ = [Xc_[col_].min(), Xc_[col_].max()] + ([now_] if np.isfinite(now_) else [])
+                ref_ = ([now_ * (1 - z_), now_ * (1 + z_)] if z_ and np.isfinite(now_) else [Xc_[col_].min(), Xc_[col_].max()]) \
+                    + ([now_] if np.isfinite(now_) else [])
                 lo_, hi_ = min(ref_), max(ref_)
                 step_ = st.number_input("Pas de prix ($)", min_value=0.0, value=liqmap.nice_step(lo_, hi_), format="%g",
-                                        key=f"lq_step_{coin_}_{col_}",
+                                        key=f"lq_step_{coin_}_{col_}_{lq_zone}",
                                         help="Hauteur de chaque tranche de prix. Automatique (environ 30 tranches) ; modifiable.")
                 if step_ <= 0 or (hi_ - lo_) / step_ > 400:
                     st.warning("Pas trop petit : plus de 400 tranches. Augmente-le.")
@@ -218,21 +229,25 @@ with tab9:
                     fig.add_bar(y=y_, x=B_.long, orientation="h", name="Longs", marker_color="#2e9e5b", width=step_ * 0.85,
                                 customdata=np.c_[lab_, [_usd(v) for v in B_.long]], hovertemplate="%{customdata[0]} : longs %{customdata[1]}<extra></extra>")
                     M_ = float(max(B_.short.max(), B_.long.max(), 1))
-                    Ll_, Ss_ = X_[X_["côté"] == "long"], X_[X_["côté"] == "short"]
+                    Ll_, Ss_ = Xc_[Xc_["côté"] == "long"], Xc_[Xc_["côté"] == "short"]      # ce qui est sur le graphique
                     # en haut : « Shorts » à gauche, « Longs » à droite, et juste dessous le montant encore ouvert de chaque côté
                     for xp_, nm_, v_, n_, c_ in ((0.25, "Shorts", Ss_["encore ouvert $"].sum(), len(Ss_), "#e0525a"),
                                                  (0.75, "Longs", Ll_["encore ouvert $"].sum(), len(Ll_), "#2e9e5b")):
                         fig.add_annotation(x=xp_, y=1.0, xref="paper", yref="paper", yanchor="bottom", showarrow=False,
-                                           text=f"<b>{nm_}</b><br>{_usd(v_)} encore ouverts ({n_} comptes)", font=dict(color=c_, size=14))
+                                           text=f"<b>{nm_}</b><br>{_usd(v_)} encore ouverts ({n_} comptes)" + (f"<br>dans la zone {lq_zone}" if z_ else ""), font=dict(color=c_, size=14))
                     tv_ = np.linspace(-M_, M_, 5)
-                    if np.isfinite(now_):
-                        fig.add_hline(y=now_, line_dash="dash", line_color="#888",
-                                      annotation_text=f"prix actuel {fp(now_)}", annotation_position="top left")
+                    if np.isfinite(now_):                              # prix actuel : trait orange épais, étiquette sur fond plein
+                        fig.add_hline(y=now_, line_color="#f0a020", line_width=3)
+                        fig.add_annotation(x=1, xref="paper", y=now_, xanchor="right", yanchor="bottom", showarrow=False,
+                                           text=f"<b>prix actuel {fp(now_)}</b>", font=dict(color="white", size=13),
+                                           bgcolor="#f0a020", borderpad=3)
                     fig.add_vline(x=0, line_color="#333", line_width=1)
-                    fig.update_layout(barmode="overlay", height=max(420, 16 * len(B_) + 160), margin=dict(l=10, r=10, t=70, b=10),
+                    fig.update_layout(barmode="overlay", height=max(420, 16 * len(B_) + 160), margin=dict(l=10, r=10, t=90, b=10),
                                       showlegend=False,
                                       xaxis=dict(tickvals=tv_, ticktext=[_usd(v) for v in tv_], range=[-M_ * 1.05, M_ * 1.05]),
-                                      yaxis=dict(title=None, tickformat="~g"), dragmode=False)
+                                      yaxis=dict(title=None, tickformat="~g",
+                                                 range=[now_ * (1 - z_), now_ * (1 + z_)] if z_ and np.isfinite(now_) else None),
+                                      dragmode=False)
                     st.markdown(f"**{coin_} · {'où elles ont été ouvertes' if col_ == 'entrée' else 'où elles seraient liquidées'}**")
                     st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
                     txt_ = []
@@ -252,6 +267,9 @@ with tab9:
                                 txt_.append(f"Plus grosse zone de liquidation des SHORTS au-dessus : {fp(r_.prix)} – {fp(r_.prix + step_)} "
                                             f"({_usd(r_.short)}, {(r_.prix + step_ / 2) / now_ * 100 - 100:+.1f} %) : si le prix y monte, "
                                             "leurs rachats forcés peuvent accélérer la hausse.")
+                    if len(out_):
+                        lo2_, sh2_ = out_[out_["côté"] == "long"]["encore ouvert $"].sum(), out_[out_["côté"] == "short"]["encore ouvert $"].sum()
+                        txt_.append(f"Hors de la zone affichée ({lq_zone}) : longs {_usd(lo2_)}, shorts {_usd(sh2_)} (trop loin pour le court terme).")
                     big_ = X_.sort_values("encore ouvert $", ascending=False).head(5)
                     txt_.append("Plus grosses positions : " + " · ".join(
                         f"{r.côté} {_usd(r._8)} entrée {fp(r.entrée)}" + (f" liq. {fp(r.liquidation)}" if np.isfinite(r.liquidation) else "")
