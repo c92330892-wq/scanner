@@ -745,3 +745,24 @@ with tab6:
                 + rsidiv.report(RDs["T"], RDs["live"], RDs["miss"], RDs["hist"], tf_r))
         with st.expander("📋 Résultat à copier", expanded=True):
             st.code(rep_, language=None)
+
+    # ---------- 🧪 test nervosité : règles du Scanner ----------
+    st.markdown("---")
+    st.markdown("**🧪 Test nervosité : règles du Scanner (« Candidats maintenant »)**")
+    st.caption(f"Rejoue un an des 2 règles du Scanner (M5, top {combos.LIVE_TOP} par volume, sans meme coins) et compare les cryptos "
+               "calmes, moyennes et nerveuses (amplitude moyenne d'une heure sur les 7 jours avant l'entrée). Le test de la règle 🔥 "
+               "ci-dessus donne aussi ce classement, en bas du résultat. Long : 15 à 30 minutes ; garde l'écran allumé.")
+    if st.button("🧪 Lancer le test nervosité du Scanner", key="nv_go", width="stretch"):
+        bar = st.progress(0.0, "Démarrage…")
+        try:
+            st.session_state.res_nv = dict(L=combos.longtest(365, combos.LIVE_TOP, lambda f, t: bar.progress(min(f, 1.0), t), light=True),
+                                           v=combos.NERV_VERSION)
+        except Exception as e:
+            st.error(str(e)); st.session_state.res_nv = None
+        bar.empty()
+    NV_ = st.session_state.get("res_nv")
+    if NV_ and NV_.get("v") != combos.NERV_VERSION:
+        st.warning("⚠️ Résultat calculé avec une ancienne version : relance le test.")
+    elif NV_:
+        with st.expander("📋 Résultat à copier", expanded=True):
+            st.code(combos.nerv_text(NV_["L"]), language=None)
