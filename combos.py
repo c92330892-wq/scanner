@@ -742,12 +742,10 @@ def _extras(df, X, k, H, bc, p):
     return out
 
 
-def longtest(days=365, top_n=50, progress=None, only=None, batch=8, light=False):
+def longtest(days=365, top_n=50, progress=None, only=None, batch=8):
     """Rejoue les règles retenues sur `days` jours de M5, crypto par crypto (mémoire faible).
-    Aucune règle n'est re-choisie : la période d'avant le 10/11 n'a jamais servi à les choisir.
-    light : sans les détails (autres sorties, FVG…) ni le hasard : seulement les trades, pour le test nervosité (plus rapide)."""
+    Aucune règle n'est re-choisie : la période d'avant le 10/11 n'a jamais servi à les choisir."""
     import data
-    from rsidiv import nervosite
     say = progress or (lambda *a: None)
     p = params(RULES_TF, RULES_STOP); H, D1 = p["H"], p["D1"]
     rules = [("retenue", r) for r in RULES]
@@ -775,7 +773,6 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8, light=False)
             ok = (np.arange(len(df)) >= warm) & (df.index >= start)
             cover["n"] += 1; cover["spot"] += have["spot"][ok].mean() > 0.5
             bc = btc.close.reindex(df.index).ffill().to_numpy()
-            NV, V24 = nervosite(df, p["H1"])                   # connues à la clôture de chaque bougie (l'achat se fait à cette clôture)
             for ri, (_v, r) in enumerate(rules):
                 av = ok.copy()
                 for c in r:
@@ -783,10 +780,9 @@ def longtest(days=365, top_n=50, progress=None, only=None, batch=8, light=False)
                 e = _entries(_rule_mask(C, r) & av, np.zeros(len(df), int), p["GAP"])
                 k, R, W, OUT = outcome_at(df, X, e, H, with_exit=True)
                 more = ({**_extras(df, X, k, H, bc, p), **_exit_grid(df, X, k, H, p), **_fvg_target(df, X, k, p, H), "buy": _buy_share(df, k)}
-                        if _v == "retenue" and not light else {})       # détail : règles retenues seulement
+                        if _v == "retenue" else {})                     # détail : règles retenues seulement
                 E.append(pd.DataFrame({"règle": ri, "t": df.index[k], "coin": s, "R": R, "W": W, "X": X[k],
-                                       "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], "nerv": NV[k], "vol24": V24[k], **more}))
-            if light: continue
+                                       "t_out": df.index[np.minimum(k + OUT, len(df) - 1)], **more}))
             k, R, _ = outcome_at(df, X, np.flatnonzero(ok)[::BASE_STEP], H)
             B.append(pd.DataFrame({"t": df.index[k], "R": R, "spot": have["spot"][k], "coin": s}))
         del D
@@ -1146,50 +1142,3 @@ def suivi_text(T, fmt=lambda v: f"{v:.6g}"):
                  + (f" · {r._8:+.1f} €" if np.isfinite(r._8) else "") + (f" · ⚠️ FVG {r.FVG} : passé" if r.FVG else "")
                  + (" · doublon (déjà en position sur cette crypto) : ignoré" if r.doublon else ""))
     return "\n".join(L)
-
-
-NERV_VERSION = 1
-
-
-def nerv_text(L):
-    """Test nervosité (19/12) sur les règles du Scanner : trades d'un an (top 50, sans meme coins, comme le scan) coupés en 3
-    groupes de même taille selon la nervosité AVANT l'entrée. € pour 10 € risqués par épisode de 4 h, avec un glissement selon
-    le volume. Règle fixée avant les résultats : nerveuses − calmes > sa marge, et même sens sur les deux moitiés de l'année."""
-    from rsidiv import NERV_LAB, slip_of
-    if L is None: return "Échec : pas de données BTC."
-    E = L["E"]
-    E = E[~E.meme & E.nerv.notna() & np.isfinite(E.R)].sort_values("t").drop_duplicates(["coin", "t"])   # 2 règles, même bougie : 1 trade
-    f = lambda t: t.tz_convert("Europe/Paris").strftime("%d/%m/%y")
-    out = [f"🧪 TEST NERVOSITÉ · SCANNER · règles du Scanner (M5, stop large) · {L['days']} j ({f(L['start'])} → aujourd'hui) · "
-           f"{L['n_coins']} cryptos (top {LIVE_TOP} par volume, sans BTC) · meme coins écartés comme dans le scan · {len(E)} trades",
-           "Nervosité = amplitude moyenne d'une heure (plus haut − plus bas) sur les 7 jours AVANT l'entrée. L'objectif du Scanner "
-           "s'adapte déjà un peu à la nervosité (3 × le mouvement médian d'une heure, 4 % au moins ; stop = la moitié). "
-           "Glissement par ordre : 0,1 % si volume 24 h ≥ 50 M$, 0,2 % de 10 à 50 M$, 0,4 % sous 10 M$. "
-           "€ = moyenne par épisode de 4 h (plusieurs cryptos au même moment = souvent le même mouvement de BTC). "
-           "Règle fixée avant les résultats : nerveuses − calmes (avec glissement) plus grand que sa marge d'erreur, et positif "
-           "sur les deux moitiés de l'année.", ""]
-    if len(E) < 30: return "\n".join(out + [f"Trop peu de trades ({len(E)})."])
-    E = E.assign(_g=pd.qcut(E.nerv.rank(method="first"), 3, labels=NERV_LAB), ep=E.t.dt.floor(EP),
-                 Rs=E.R - 2 * slip_of(E.vol24) / (E.X / 200))
-    mid = E.t.min() + (E.t.max() - E.t.min()) / 2
-
-    def agg(Y, col="Rs"):
-        e = Y.groupby("ep")[col].mean().to_numpy() * 10
-        if not len(e): return dict(n=0, m=np.nan, marge=np.nan)
-        return dict(n=len(e), m=e.mean(), marge=1.96 * e.std() / np.sqrt(len(e)) if len(e) > 1 else np.nan)
-    G, H_ = {}, {}
-    for g, Y in E.groupby("_g", observed=True):
-        a, b = agg(Y, "R"), agg(Y); G[g] = b
-        H_[g] = [agg(Y[Y.t < mid])["m"], agg(Y[Y.t >= mid])["m"]]
-        out.append(f"• {g} (amplitude d'une heure {Y.nerv.min():.1f} à {Y.nerv.max():.1f} %, objectif médian +{Y.X.median():.1f} %, "
-                   f"volume 24 h médian {Y.vol24.median() / 1e6:.0f} M$) : {a['m']:+.2f} ± {a['marge']:.2f} € · avec glissement "
-                   f"{b['m']:+.2f} ± {b['marge']:.2f} € · {len(Y)} trades ({b['n']} épisodes), {(Y.W == 1).mean() * 100:.0f} % objectif, "
-                   f"{(Y.W == -1).mean() * 100:.0f} % stoppés · 1re moitié {H_[g][0]:+.2f} €, 2de moitié {H_[g][1]:+.2f} €")
-    d = G["nerveuses"]["m"] - G["calmes"]["m"]
-    mg = float(np.hypot(G["nerveuses"]["marge"], G["calmes"]["marge"]))
-    dA, dB = (H_["nerveuses"][i] - H_["calmes"][i] for i in (0, 1))
-    vd = ("✅ nerveuses MEILLEURES : au-delà de la marge et sur les deux moitiés" if d - mg > 0 and dA > 0 and dB > 0 else
-          "❌ nerveuses MOINS bonnes, au-delà de la marge" if d + mg < 0 else
-          "≈ pas de différence nette : critère pas rempli")
-    out.append(f"➜ nerveuses − calmes (avec glissement) : {d:+.2f} ± {mg:.2f} € par trade (1re moitié {dA:+.2f}, 2de moitié {dB:+.2f}) · {vd}")
-    return "\n".join(out)
